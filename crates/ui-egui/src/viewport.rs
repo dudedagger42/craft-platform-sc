@@ -8017,7 +8017,10 @@ fn analysis_uniform(app: &SolveApp) -> [f32; 8] {
     if app.session.analysis.is_none()
         && let Some(mode) = crate::addins::field_mode(app)
     {
-        return solidcraft_viewport_gpu::view::analysis_uniform(Some(mode), None);
+        let mut uniform = solidcraft_viewport_gpu::view::analysis_uniform(Some(mode), None);
+        // The result belongs to one body: the others are drawn as usual.
+        uniform[3] = 1.0;
+        return uniform;
     }
     solidcraft_viewport_gpu::view::analysis_uniform(app.session.analysis_mode(), crate::access::map(app).as_ref())
 }

@@ -15,6 +15,8 @@ pub(crate) struct View {
     pub title: String,
     /// Shown instead of the tree while the add-in starts, or above it when it stopped.
     pub note: Option<String>,
+    /// The note offers Restart (the add-in stopped or could not start).
+    pub restart: bool,
 }
 
 #[derive(Default)]
@@ -32,7 +34,12 @@ pub(crate) struct Bridge(pub Rc<RefCell<Inner>>);
 
 impl Bridge {
     pub(crate) fn title(&self, module: &str) -> String {
-        self.0.try_borrow().ok().and_then(|b| b.views.get(module).map(|v| v.title.clone())).unwrap_or_else(|| module.to_owned())
+        self.0
+            .try_borrow()
+            .ok()
+            .and_then(|b| b.views.get(module).map(|v| v.title.clone()))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| module.to_owned())
     }
 
     pub(crate) fn draw(&self, ui: &mut egui::Ui, module: &str) -> Option<Arc<Described>> {
@@ -46,8 +53,8 @@ impl Bridge {
         if let Some(note) = &view.note {
             ui.add_space(4.0);
             ui.label(note);
-            if note.contains("stopped") {
-                restart = crate::ui_kit::button(ui, "Restart add-in", crate::ui_kit::Button::Normal).clicked();
+            if view.restart {
+                restart = crate::ui_kit::button(ui, tr!("addins.restart"), crate::ui_kit::Button::Normal).clicked();
             }
             ui.add_space(4.0);
         }

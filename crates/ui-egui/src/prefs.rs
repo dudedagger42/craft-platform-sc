@@ -808,7 +808,7 @@ const WINDOW_PAGES: &[prefs_window::Page<SolveApp>] = &[
     }),
     prefs_window::Page::Host(prefs_window::HostPage {
         icon: ui_kit::Icon::Kit("prefs_plugins"),
-        label: "Add-ins",
+        label: "prefs.addins",
         group: None,
         handle: "prefs:page:Add-ins",
         scroll: true,
@@ -3233,7 +3233,7 @@ fn draw_page(app: &mut SolveApp, ui: &mut egui::Ui, index: usize, t: &Tokens) {
         #[cfg(feature = "addins")]
         PAGE_ADDINS => crate::addins::settings::page(app, ui),
         #[cfg(not(feature = "addins"))]
-        PAGE_ADDINS => ui_kit::settings_page(ui, |ui| ui_kit::settings_heading(ui, "Add-ins", "Add-ins are not part of this build.")),
+        PAGE_ADDINS => ui_kit::settings_page(ui, |ui| ui_kit::settings_heading(ui, tr!("prefs.addins"), "")),
         PAGE_GENERAL => general::show(app, ui),
         PAGE_APPEARANCE => interface::appearance(app, ui),
         PAGE_LAYOUT => interface::layout(app, ui),

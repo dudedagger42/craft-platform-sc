@@ -2038,16 +2038,15 @@ impl AppPanelRuntime {
 
 #[cfg(feature = "addins")]
 impl AppPanelRuntime {
-    /// Give a Craft add-in's workspace its starting layout: only the add-in's own panels, docked
-    /// where the workspace declares them. Built-in panels stay out, as in a plugin workspace
-    /// that keeps none.
+    /// Give a Craft add-in's workspace its layout: only the add-in's own panels, docked where
+    /// the workspace declares them. A layout the user arranged earlier (this session or saved
+    /// before) is kept; declared panels it lacks are added back in their zones.
     pub(crate) fn register_addin_workspace(
         &mut self,
         id: &str,
         panels: &[(String, Zone)],
         bridge: &crate::addins::bridge::Bridge,
         base: &Layout,
-        fresh: bool,
     ) -> PanelResult<()> {
         use commands::LayoutCatalogue as _;
         let workspace = WorkspaceId::new(id)?;
@@ -2057,74 +2056,36 @@ impl AppPanelRuntime {
                 self.runtime.register_panel(spec, super::addin::binding(module, bridge))?;
             }
         }
-        let registered = self.catalogue.state().summaries().iter().any(|entry| entry.id == workspace);
-        if registered && !fresh {
-            return Ok(());
-        }
         let registry = self.runtime.layout().registry().clone();
-        let mut layout = base.clone();
-        layout.workspace = workspace.clone();
-        layout.extent_priority_context = ExtentPriorityContext::default();
-        layout.instances.clear();
-        layout.sections.clear();
-        layout.columns.clear();
+        let registered = self.catalogue.state().summaries().iter().any(|entry| entry.id == workspace);
+        let mut fresh = base.clone();
+        fresh.workspace = workspace.clone();
+        fresh.extent_priority_context = ExtentPriorityContext::default();
+        fresh.instances.clear();
+        fresh.sections.clear();
+        fresh.columns.clear();
+        for (module, zone) in panels {
+            dock_addin_panel(&mut fresh, &registry, super::addin::kind_for(module)?, *zone)?;
+        }
+        normalize_column_widths(&mut fresh, &registry)?;
+        // A layout saved in an earlier session holds the add-in's panels in quarantine (their
+        // kinds were unknown while it loaded); decoding it again now brings them back.
+        let remembered = self.catalogue.state().remembered(&workspace).and_then(|stored| decode(stored.bytes(), &registry, &fresh).ok());
+        let mut layout = match remembered {
+            Some(outcome) if outcome.notice.is_none() => outcome.envelope.layout,
+            _ => fresh,
+        };
         for (module, zone) in panels {
             let kind = super::addin::kind_for(module)?;
-            let instance = InstanceId::new(kind.0.clone())?;
-            let size = registry.get(&kind)?.default_size;
-            let section = SectionId::new(&instance.0)?;
-            let location = SectionLocation::Dock { zone: *zone };
-            let column = zone.side().then(|| ColumnId(format!("{}.{zone:?}", kind.0).to_lowercase()));
-            if let Some(column) = &column
-                && !layout.columns.iter().any(|existing| existing.id == *column)
-            {
-                layout.columns.push(Column { id: column.clone(), zone: *zone, width: size.width });
+            if !layout.instances.iter().any(|instance| instance.kind == kind) {
+                dock_addin_panel(&mut layout, &registry, kind, *zone)?;
             }
-            let column_index = layout
-                .columns
-                .iter()
-                .filter(|existing| existing.zone == *zone)
-                .position(|existing| Some(&existing.id) == column.as_ref())
-                .unwrap_or(0);
-            layout.instances.push(PanelInstance {
-                id: instance.clone(),
-                kind,
-                requested_open: true,
-                memory: PlacementMemory {
-                    section: section.clone(),
-                    location: location.clone(),
-                    section_index: layout.sections.len(),
-                    tab_index: 0,
-                    size,
-                    collapsed: false,
-                    column: column.clone(),
-                    column_index,
-                    column_width: column.as_ref().map(|_| size.width),
-                    weight: 1.0,
-                    preferred_extent: None,
-                    extent_priority: 0,
-                },
-            });
-            layout.sections.push(Section {
-                id: section,
-                location,
-                tabs: vec![instance.clone()],
-                active: instance,
-                size,
-                collapsed: false,
-                column,
-                weight: 1.0,
-                preferred_extent: None,
-                extent_priority: 0,
-            });
         }
         normalize_column_widths(&mut layout, &registry)?;
         validate(&layout, &registry)?;
         let mut catalogue = commands::InMemoryCatalogue::from_snapshot(&self.catalogue.state().export()?, &registry)?;
         let envelope = LayoutEnvelope::new(layout);
         if registered {
-            // A layout saved in an earlier session lost the add-in's panels (their kinds were not
-            // registered when it loaded): the first open of a session starts from the preset.
             catalogue.remember(&envelope, None, &registry)?;
         } else {
             let preset = crate::plugin_workspaces::identity("craft-addin", id);
@@ -2139,4 +2100,53 @@ impl AppPanelRuntime {
         self.catalogue.publish(staged);
         Ok(())
     }
+}
+
+/// One add-in panel in a section of its own, in its zone's column.
+#[cfg(feature = "addins")]
+fn dock_addin_panel(layout: &mut Layout, registry: &PanelRegistry, kind: PanelKind, zone: Zone) -> PanelResult<()> {
+    let instance = InstanceId::new(kind.0.clone())?;
+    let size = registry.get(&kind)?.default_size;
+    let section = SectionId::new(&instance.0)?;
+    let location = SectionLocation::Dock { zone };
+    let column = zone.side().then(|| ColumnId(format!("{}.{zone:?}", kind.0).to_lowercase()));
+    if let Some(column) = &column
+        && !layout.columns.iter().any(|existing| existing.id == *column)
+    {
+        layout.columns.push(Column { id: column.clone(), zone, width: size.width });
+    }
+    let column_index =
+        layout.columns.iter().filter(|existing| existing.zone == zone).position(|existing| Some(&existing.id) == column.as_ref()).unwrap_or(0);
+    layout.instances.push(PanelInstance {
+        id: instance.clone(),
+        kind,
+        requested_open: true,
+        memory: PlacementMemory {
+            section: section.clone(),
+            location: location.clone(),
+            section_index: layout.sections.len(),
+            tab_index: 0,
+            size,
+            collapsed: false,
+            column: column.clone(),
+            column_index,
+            column_width: column.as_ref().map(|_| size.width),
+            weight: 1.0,
+            preferred_extent: None,
+            extent_priority: 0,
+        },
+    });
+    layout.sections.push(Section {
+        id: section,
+        location,
+        tabs: vec![instance.clone()],
+        active: instance,
+        size,
+        collapsed: false,
+        column,
+        weight: 1.0,
+        preferred_extent: None,
+        extent_priority: 0,
+    });
+    Ok(())
 }

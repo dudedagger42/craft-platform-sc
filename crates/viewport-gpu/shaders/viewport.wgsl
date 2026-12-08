@@ -605,7 +605,9 @@ fn solid_shaded(i: TOut, front: bool, k: f32, ndv: f32, fw: f32) -> vec4<f32> {
     // Under surface analysis a selected face shows the selection tint (the one-body highlight's
     // own pass draws it over the analysis); with every shown body selected, every face does.
     if (u.ana.x > 0.5 && length(i.n) > 0.5 && u.sel.w < 0.5) {
-        if (u.ana.x < 6.5 || overhanging(i)) {
+        // Values for some bodies only (`ana.w` set): the others keep their own look.
+        let unvalued = abs(u.ana.x - 6.0) < 0.5 && u.ana.w > 0.5 && i.hv != 1u;
+        if ((u.ana.x < 6.5 || overhanging(i)) && !unvalued) {
             return analysis(i, k);
         }
     }
