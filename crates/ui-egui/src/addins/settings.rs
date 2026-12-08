@@ -25,9 +25,9 @@ impl Policy {
     pub(crate) const ALL: [Policy; 3] = [Policy::WhenOpen, Policy::KeepRunning, Policy::AtStartup];
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Policy::WhenOpen => "When its workspace is open",
-            Policy::KeepRunning => "Keep running while SolidCraft is open",
-            Policy::AtStartup => "Start with SolidCraft",
+            Policy::WhenOpen => tr!("addins.policy.when_open"),
+            Policy::KeepRunning => tr!("addins.policy.keep_running"),
+            Policy::AtStartup => tr!("addins.policy.at_startup"),
         }
     }
 }
@@ -127,44 +127,35 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
     crate::ui_kit::settings_page(ui, |ui| {
         let t = solidcraft_theme::Tokens::get();
         let labels = t.space_24 * 6.0 + t.space_6;
-        crate::ui_kit::settings_heading(
-            ui,
-            "Add-ins",
-            "Add-ins are separate Craft programs that add a full workspace to SolidCraft. They use no memory or processor time until their workspace opens.",
-        );
-        crate::ui_kit::settings_section(ui, "addins.general", "All add-ins", |ui| {
+        crate::ui_kit::settings_heading(ui, tr!("prefs.addins"), tr!("addins.page_intro"));
+        crate::ui_kit::settings_section(ui, "addins.general", tr!("addins.all"), |ui| {
             let s = &mut app.addins.settings;
-            changed |= crate::ui_kit::checkbox(ui, "Show \"Add more...\" in the workspace menu", &mut s.show_add_more).changed();
-            changed |= crate::ui_kit::checkbox(ui, "Start add-ins when the workspace menu opens (faster first open)", &mut s.prewarm).changed();
+            changed |= crate::ui_kit::checkbox(ui, tr!("addins.show_add_more"), &mut s.show_add_more).changed();
+            changed |= crate::ui_kit::checkbox(ui, tr!("addins.prewarm"), &mut s.prewarm).changed();
             crate::ui_kit::settings_form(ui, labels, |ui| {
-                crate::ui_kit::settings_row_help(
-                    ui,
-                    "Stop an idle add-in after",
-                    "Minutes after you leave its workspace. A running solve keeps it going.",
-                    |ui| {
-                        let options = ["1 minute", "5 minutes", "15 minutes", "1 hour"];
-                        let values = [1, 5, 15, 60];
-                        let mut index = values.iter().position(|v| *v == app.addins.settings.idle_minutes).unwrap_or(1);
-                        let r = crate::ui_kit::dropdown(ui, "addins.idle", &mut index, &options);
-                        if values[index] != app.addins.settings.idle_minutes {
-                            app.addins.settings.idle_minutes = values[index];
-                            changed = true;
-                        }
-                        r
-                    },
-                );
+                crate::ui_kit::settings_row_help(ui, tr!("addins.idle"), tr!("addins.idle_help"), |ui| {
+                    let options = [tr!("addins.idle_1"), tr!("addins.idle_5"), tr!("addins.idle_15"), tr!("addins.idle_60")];
+                    let values = [1, 5, 15, 60];
+                    let mut index = values.iter().position(|v| *v == app.addins.settings.idle_minutes).unwrap_or(1);
+                    let r = crate::ui_kit::dropdown(ui, "addins.idle", &mut index, &options);
+                    if values[index] != app.addins.settings.idle_minutes {
+                        app.addins.settings.idle_minutes = values[index];
+                        changed = true;
+                    }
+                    r
+                });
             });
             ui.horizontal_wrapped(|ui| {
-                crate::ui_kit::settings_inline_note(ui, "Installed in:");
+                crate::ui_kit::settings_inline_note(ui, tr!("addins.installed_in"));
                 for root in &app.addins.roots {
                     ui.monospace(root.display().to_string());
                 }
             });
-            if crate::ui_kit::button(ui, "Check for updates", crate::ui_kit::Button::Normal).clicked() {
+            if crate::ui_kit::button(ui, tr!("addins.check_updates"), crate::ui_kit::Button::Normal).clicked() {
                 act = Some(Act::Rescan);
             }
             if let Some(timing) = app.addins.timings.last() {
-                crate::ui_kit::settings_inline_note(ui, &format!("Last workspace open: {timing}"));
+                crate::ui_kit::settings_inline_note(ui, &tr!("addins.last_open", timing = timing));
             }
         });
         let ids: Vec<String> = super::installed(app).iter().filter_map(|d| d.manifest.as_ref().map(|m| m.id.clone())).collect();
@@ -184,30 +175,30 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
                 let mut per = app.addins.settings.of(&id);
                 let before = per.clone();
                 let state = match (&d.status, running, starting) {
-                    (Status::Blocked(f), _, _) => format!("Not available here: {}", f.message()),
-                    (_, true, _) => "Running".to_owned(),
-                    (_, _, true) => "Starting...".to_owned(),
-                    _ => "Not running".to_owned(),
+                    (Status::Blocked(f), _, _) => tr!("addins.not_available_here", reason = f.message()),
+                    (_, true, _) => tr!("addins.state.running").to_owned(),
+                    (_, _, true) => tr!("addins.state.starting").to_owned(),
+                    _ => tr!("addins.state.not_running").to_owned(),
                 };
-                crate::ui_kit::settings_inline_note(ui, &format!("Version {} · {state}", m.version));
+                crate::ui_kit::settings_inline_note(ui, &tr!("addins.version_state", version = &m.version, state = &state));
                 if !m.description.is_empty() {
                     crate::ui_kit::settings_inline_note(ui, &m.description);
                 }
                 match &update {
                     Some(u) => {
                         ui.horizontal(|ui| {
-                            crate::ui_kit::settings_inline_note(ui, &format!("Update available: version {}", version(u)));
-                            if crate::ui_kit::button(ui, "Update now", crate::ui_kit::Button::Normal).clicked() {
+                            crate::ui_kit::settings_inline_note(ui, &tr!("addins.update_available", version = version(u)));
+                            if crate::ui_kit::button(ui, tr!("addins.update_now"), crate::ui_kit::Button::Normal).clicked() {
                                 act = Some(Act::Update(id.clone(), u.dir.clone()));
                             }
                         });
                     }
-                    None => crate::ui_kit::settings_inline_note(ui, "Up to date."),
+                    None => crate::ui_kit::settings_inline_note(ui, tr!("addins.up_to_date")),
                 }
-                crate::ui_kit::checkbox(ui, "Enabled", &mut per.enabled);
-                crate::ui_kit::checkbox(ui, "Show in the workspace menu", &mut per.in_dropdown);
+                crate::ui_kit::checkbox(ui, tr!("addins.enabled"), &mut per.enabled);
+                crate::ui_kit::checkbox(ui, tr!("addins.in_menu"), &mut per.in_dropdown);
                 crate::ui_kit::settings_form(ui, labels, |ui| {
-                    crate::ui_kit::settings_row_help(ui, "Run", "When the add-in's program runs.", |ui| {
+                    crate::ui_kit::settings_row_help(ui, tr!("addins.run"), tr!("addins.run_help"), |ui| {
                         let options: Vec<&str> = Policy::ALL.iter().map(|p| p.label()).collect();
                         let mut index = Policy::ALL.iter().position(|p| *p == per.policy).unwrap_or(0);
                         let r = crate::ui_kit::dropdown(ui, &format!("addins.{id}.policy"), &mut index, &options);
@@ -216,14 +207,14 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
                     });
                 });
                 ui.horizontal(|ui| {
-                    if running && crate::ui_kit::button(ui, "Stop now", crate::ui_kit::Button::Normal).clicked() {
+                    if running && crate::ui_kit::button(ui, tr!("addins.stop_now"), crate::ui_kit::Button::Normal).clicked() {
                         act = Some(Act::Stop(id.clone()));
                     }
-                    if !m.standalone.is_empty() && crate::ui_kit::button(ui, "Install the standalone app", crate::ui_kit::Button::Normal).clicked() {
+                    if !m.standalone.is_empty() && crate::ui_kit::button(ui, tr!("addins.standalone"), crate::ui_kit::Button::Normal).clicked() {
                         act = Some(Act::Standalone(m.standalone.clone()));
                     }
                     let confirming = app.addins.confirm_uninstall.as_deref() == Some(id.as_str());
-                    let label = if confirming { "Click again to uninstall" } else { "Uninstall..." };
+                    let label = if confirming { tr!("addins.uninstall_confirm") } else { tr!("addins.uninstall") };
                     if crate::ui_kit::button(ui, label, crate::ui_kit::Button::Normal).clicked() {
                         act = Some(if confirming { Act::Uninstall(id.clone(), d.dir.clone()) } else { Act::Confirm(id.clone()) });
                     }
@@ -245,13 +236,13 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
         Some(Act::Rescan) => {
             super::rescan(&mut app.addins);
             let updates = app.addins.found.len();
-            app.addins.page_note = Some(format!("Looked again: {updates} add-in folders found."));
+            app.addins.page_note = Some(tr!("addins.rescanned", count = &updates.to_string()));
         }
         Some(Act::Update(id, dir)) => {
             app.addins.settings.addins.entry(id.clone()).or_default().folder = Some(dir);
             super::stop(app, &id);
             super::settings_changed(app);
-            app.addins.page_note = Some("Updated. The new version starts the next time its workspace opens.".into());
+            app.addins.page_note = Some(tr!("addins.updated").into());
         }
         Some(Act::Stop(id)) => super::stop(app, &id),
         Some(Act::Standalone(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
@@ -260,8 +251,8 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
             app.addins.confirm_uninstall = None;
             super::stop(app, &id);
             app.addins.page_note = Some(match uninstall(&dir) {
-                Ok(to) => format!("Uninstalled. Its folder was moved to {}; move it back to reinstall.", to.display()),
-                Err(e) => format!("Could not uninstall: {e}"),
+                Ok(to) => tr!("addins.uninstalled", path = &to.display().to_string()),
+                Err(e) => tr!("addins.uninstall_failed", error = &e.to_string()),
             });
             super::rescan(&mut app.addins);
         }

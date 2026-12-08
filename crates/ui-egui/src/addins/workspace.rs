@@ -1,7 +1,7 @@
 //! An add-in's workspace in the window: entered from the workspace menu like Design, Drawing or
 //! Render. Drawn at once from the manifest's declaration; the add-in starts behind it and its
 //! commands enable when it is ready.
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use craft_addin_host::craft_channel::workspace::{self as wire, Workspace, Zone as WireZone};
 use serde_json::json;
@@ -56,7 +56,7 @@ fn switch_layout(app: &mut SolveApp, workspace: &WorkspaceId) -> Result<(), Stri
     crate::panel_runtime::refresh_production(app).map_err(|e| e.to_string())?;
     app.panel_runtime
         .as_mut()
-        .ok_or_else(|| "The panel layout is not ready.".to_owned())?
+        .ok_or_else(|| tr!("addins.no_layout").to_owned())?
         .command_batch(&app.session, &[json!({"command":"layout.workspace.select","params":{"workspace":workspace}})])
         .map(|_| ())
         .map_err(|e| e.to_string())
@@ -64,18 +64,18 @@ fn switch_layout(app: &mut SolveApp, workspace: &WorkspaceId) -> Result<(), Stri
 
 pub(crate) fn enter(app: &mut SolveApp, id: &str) -> Result<(), String> {
     let chosen = Instant::now();
-    let (addin, ws) = id.strip_prefix("addin:").and_then(|r| r.split_once('/')).ok_or_else(|| format!("No add-in workspace {id}."))?;
+    let (addin, ws) = id.strip_prefix("addin:").and_then(|r| r.split_once('/')).ok_or_else(|| tr!("addins.unknown_workspace", id = id))?;
     let (addin, ws) = (addin.to_owned(), ws.to_owned());
     if app.addins.active.as_ref().is_some_and(|a| a.id == id) {
         return Ok(());
     }
     if app.tool.is_some() || app.dialog.is_some() || app.file_load.busy() {
-        return Err("Finish the current tool first.".to_owned());
+        return Err(tr!("addins.finish_tool").to_owned());
     }
     if !super::usable(app, &addin) {
-        return Err(format!("The add-in {addin} is disabled or not available here."));
+        return Err(tr!("addins.unavailable", addin = &addin));
     }
-    let decl = declaration(app, &addin, Some(&ws)).ok_or_else(|| format!("{addin} declares no workspace {ws}."))?;
+    let decl = declaration(app, &addin, Some(&ws)).ok_or_else(|| tr!("addins.no_such_workspace", addin = &addin, workspace = &ws))?;
     if let Some(reason) = crate::plugin_workspaces::leave_best_effort(app) {
         app.messages.push(&reason, true, crate::now_ms());
     }
@@ -87,7 +87,7 @@ pub(crate) fn enter(app: &mut SolveApp, id: &str) -> Result<(), String> {
         .base_layout
         .clone()
         .or_else(|| app.panel_runtime.as_ref().map(|i| i.runtime().layout().layout().clone()))
-        .ok_or_else(|| "The panel layout is not ready.".to_owned())?;
+        .ok_or_else(|| tr!("addins.no_layout").to_owned())?;
     let panels: Vec<(String, Zone)> = decl.panels.iter().map(|p| (p.module.clone(), zone(p.zone))).collect();
     {
         let mut bridge = app.addins.bridge.0.borrow_mut();
@@ -96,15 +96,19 @@ pub(crate) fn enter(app: &mut SolveApp, id: &str) -> Result<(), String> {
         }
         for (module, _) in &panels {
             let view = bridge.views.entry(module.clone()).or_default();
+            // A panel needs a title to be shown at all: the add-in's own arrives when it is ready.
+            if view.title.is_empty() {
+                view.title = decl.name.clone();
+            }
             if view.described.is_none() {
-                view.note = Some(format!("Starting {}...", decl.name));
+                view.note = Some(tr!("addins.starting", name = &decl.name));
+                view.restart = false;
             }
         }
         bridge.first_draw = None;
     }
-    let fresh = app.addins.laid_out.insert(id.to_owned());
-    let integration = app.panel_runtime.as_mut().ok_or_else(|| "The panel layout is not ready.".to_owned())?;
-    integration.register_addin_workspace(&layout_id(&addin, &ws), &panels, &app.addins.bridge, &base, fresh).map_err(|e| e.to_string())?;
+    let integration = app.panel_runtime.as_mut().ok_or_else(|| tr!("addins.no_layout").to_owned())?;
+    integration.register_addin_workspace(&layout_id(&addin, &ws), &panels, &app.addins.bridge, &base).map_err(|e| e.to_string())?;
     let previous = integration.runtime().layout().layout().workspace.clone();
     let old_tab = app.ui.tab.clone();
     let switching_from = app.addins.active.take();
@@ -172,7 +176,7 @@ pub(crate) fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, fo
         t.ribbon = Some(Instant::now());
     }
     let ready = super::ready(app, &addin);
-    let starting_tip = format!("{} is starting...", decl.name);
+    let starting_tip = tr!("addins.starting_tip", name = &decl.name);
     let t = solidcraft_theme::Tokens::get();
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("addin-workspace-ribbon").max_rect(rect));
     child.set_clip_rect(ui.clip_rect().intersect(rect));
@@ -276,6 +280,7 @@ pub(crate) fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, fo
     };
     let below = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.top() + ribbon::TAB_ROW_HEIGHT), rect.max);
     let out = ribbon::show(&mut child, &row, below, &mut |_| None);
+    starting_line(app, &child, below, &addin, &decl.name, ready);
     for drawn in &out.buttons {
         if let Some(b) = built.get(drawn.group).and_then(|(_, bs)| bs.get(drawn.index)) {
             crate::scenario::publish_target(&b.id, drawn.response.rect);
@@ -332,4 +337,37 @@ pub(crate) fn retry_restore(app: &mut SolveApp, ctx: &egui::Context) {
     } else {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
+}
+
+/// How long a slow start's line stays up after the add-in is ready, so it can be read.
+const STARTING_LINGER: Duration = Duration::from_millis(900);
+/// Starts faster than this never show the line.
+const STARTING_QUIET: Duration = Duration::from_millis(150);
+
+/// "Starting <name>..." at the right of the ribbon while a slow start runs, then "<name> is
+/// ready" for a moment. A fast start shows neither.
+fn starting_line(app: &SolveApp, ui: &egui::Ui, rect: egui::Rect, addin: &str, name: &str, ready: bool) {
+    let Some(t) = app.addins.timing.as_ref().filter(|t| t.addin == addin) else { return };
+    let now = Instant::now();
+    let text = match t.ready {
+        None if now.duration_since(t.chosen) >= STARTING_QUIET => tr!("addins.starting", name = name),
+        None => {
+            ui.ctx().request_repaint_after(STARTING_QUIET);
+            return;
+        }
+        Some(at) if at.duration_since(t.chosen) >= STARTING_QUIET && now.duration_since(at) < STARTING_LINGER => {
+            tr!("addins.ready", name = name)
+        }
+        Some(_) => return,
+    };
+    let tokens = solidcraft_theme::Tokens::get();
+    let colour = if ready { tokens.text_dim } else { tokens.accent };
+    ui.painter().text(
+        egui::pos2(rect.right() - 16.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        text,
+        egui::FontId::proportional(tokens.font_button),
+        colour,
+    );
+    ui.ctx().request_repaint_after(Duration::from_millis(100));
 }
