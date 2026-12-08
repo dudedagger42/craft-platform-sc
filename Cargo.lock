@@ -1414,6 +1414,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-addin"
+version = "0.1.0"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=8b2cad8f75e4c94ab6bfd4d47dc688f57a5e2aec#8b2cad8f75e4c94ab6bfd4d47dc688f57a5e2aec"
+dependencies = [
+ "craft-channel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-addin-host"
+version = "0.1.0"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=8b2cad8f75e4c94ab6bfd4d47dc688f57a5e2aec#8b2cad8f75e4c94ab6bfd4d47dc688f57a5e2aec"
+dependencies = [
+ "craft-channel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-channel"
+version = "0.1.0"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=8b2cad8f75e4c94ab6bfd4d47dc688f57a5e2aec#8b2cad8f75e4c94ab6bfd4d47dc688f57a5e2aec"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-plugin"
 version = "0.60.0"
 dependencies = [
@@ -7152,6 +7182,8 @@ version = "0.60.0"
 dependencies = [
  "arboard",
  "cad-values",
+ "craft-addin",
+ "craft-addin-host",
  "craft-plugin",
  "craft-plugin-wasm",
  "dhat",

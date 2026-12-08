@@ -360,6 +360,8 @@ mod plugin_themes_tests;
 pub(crate) mod plugin_tint;
 pub(crate) mod plugin_updates;
 pub(crate) mod plugin_workspaces;
+#[cfg(feature = "addins")]
+pub(crate) mod addins;
 pub(crate) mod plugins;
 pub mod point_clouds;
 pub mod policy;
@@ -1362,6 +1364,8 @@ pub struct SolveApp {
     pub(crate) plugins: app_plugins::State,
     plugin_slots: plugin_slots::State,
     pub(crate) plugin_workspaces: plugin_workspaces::State,
+    #[cfg(feature = "addins")]
+    pub(crate) addins: addins::State,
     /// The agent cursor acting out control requests.
     pub agent: agent_cursor::AgentCursor,
     /// The agent chat panel (docs/design/in-app-agent-chat.md).
@@ -1711,6 +1715,8 @@ impl SolveApp {
             plugins: Default::default(),
             plugin_slots: Default::default(),
             plugin_workspaces: Default::default(),
+            #[cfg(feature = "addins")]
+            addins: Default::default(),
             agent: Default::default(),
             shots: solidcraft_control_egui::screenshot::Shots::new("no frame was presented (window hidden?); use ui.render"),
             shot_guards: std::collections::HashMap::new(),
@@ -6138,6 +6144,10 @@ impl SolveApp {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.view_windows.is_child() {
             panel_runtime::show_desktop_windows(self, ui.ctx());
+        }
+        #[cfg(feature = "addins")]
+        if !self.view_windows.is_child() {
+            addins::show(self, ui.ctx());
         }
         drop(report_input);
         // After everything else, on every page (the start page too, which returns early from

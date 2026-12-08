@@ -849,6 +849,8 @@ pub fn items(app: &SolveApp, target: &Target) -> Vec<Item> {
                 ),
             ];
             items.extend(crate::plugin_workspaces::switcher_items(app));
+            #[cfg(feature = "addins")]
+            items.extend(crate::addins::switcher_items(app));
             items
         }
         Target::Units => crate::prefs::UNITS
@@ -3046,6 +3048,8 @@ pub fn run_item(app: &mut SolveApp, item: &Item, at: Pos2) {
                 app.set_status(error, true);
             }
         }
+        #[cfg(feature = "addins")]
+        "ui.addins.open" | "ui.addins.manage" => crate::addins::run(app, &item.id, &p),
         "form.refined_weld.remove" if item.params.is_some() => drop(app.run_heavy(&item.id, p)),
         id if item.params.is_some() => {
             let _ = app.run(id, p);
