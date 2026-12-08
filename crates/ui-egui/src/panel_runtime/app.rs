@@ -2035,3 +2035,108 @@ impl AppPanelRuntime {
         Ok(())
     }
 }
+
+#[cfg(feature = "addins")]
+impl AppPanelRuntime {
+    /// Give a Craft add-in's workspace its starting layout: only the add-in's own panels, docked
+    /// where the workspace declares them. Built-in panels stay out, as in a plugin workspace
+    /// that keeps none.
+    pub(crate) fn register_addin_workspace(
+        &mut self,
+        id: &str,
+        panels: &[(String, Zone)],
+        bridge: &crate::addins::bridge::Bridge,
+        base: &Layout,
+        fresh: bool,
+    ) -> PanelResult<()> {
+        use commands::LayoutCatalogue as _;
+        let workspace = WorkspaceId::new(id)?;
+        for (module, zone) in panels {
+            let spec = super::addin::registration(module, *zone)?;
+            if self.runtime.layout().registry().get(&spec.kind).is_err() {
+                self.runtime.register_panel(spec, super::addin::binding(module, bridge))?;
+            }
+        }
+        let registered = self.catalogue.state().summaries().iter().any(|entry| entry.id == workspace);
+        if registered && !fresh {
+            return Ok(());
+        }
+        let registry = self.runtime.layout().registry().clone();
+        let mut layout = base.clone();
+        layout.workspace = workspace.clone();
+        layout.extent_priority_context = ExtentPriorityContext::default();
+        layout.instances.clear();
+        layout.sections.clear();
+        layout.columns.clear();
+        for (module, zone) in panels {
+            let kind = super::addin::kind_for(module)?;
+            let instance = InstanceId::new(kind.0.clone())?;
+            let size = registry.get(&kind)?.default_size;
+            let section = SectionId::new(&instance.0)?;
+            let location = SectionLocation::Dock { zone: *zone };
+            let column = zone.side().then(|| ColumnId(format!("{}.{zone:?}", kind.0).to_lowercase()));
+            if let Some(column) = &column
+                && !layout.columns.iter().any(|existing| existing.id == *column)
+            {
+                layout.columns.push(Column { id: column.clone(), zone: *zone, width: size.width });
+            }
+            let column_index = layout
+                .columns
+                .iter()
+                .filter(|existing| existing.zone == *zone)
+                .position(|existing| Some(&existing.id) == column.as_ref())
+                .unwrap_or(0);
+            layout.instances.push(PanelInstance {
+                id: instance.clone(),
+                kind,
+                requested_open: true,
+                memory: PlacementMemory {
+                    section: section.clone(),
+                    location: location.clone(),
+                    section_index: layout.sections.len(),
+                    tab_index: 0,
+                    size,
+                    collapsed: false,
+                    column: column.clone(),
+                    column_index,
+                    column_width: column.as_ref().map(|_| size.width),
+                    weight: 1.0,
+                    preferred_extent: None,
+                    extent_priority: 0,
+                },
+            });
+            layout.sections.push(Section {
+                id: section,
+                location,
+                tabs: vec![instance.clone()],
+                active: instance,
+                size,
+                collapsed: false,
+                column,
+                weight: 1.0,
+                preferred_extent: None,
+                extent_priority: 0,
+            });
+        }
+        normalize_column_widths(&mut layout, &registry)?;
+        validate(&layout, &registry)?;
+        let mut catalogue = commands::InMemoryCatalogue::from_snapshot(&self.catalogue.state().export()?, &registry)?;
+        let envelope = LayoutEnvelope::new(layout);
+        if registered {
+            // A layout saved in an earlier session lost the add-in's panels (their kinds were not
+            // registered when it loaded): the first open of a session starts from the preset.
+            catalogue.remember(&envelope, None, &registry)?;
+        } else {
+            let preset = crate::plugin_workspaces::identity("craft-addin", id);
+            catalogue.register_builtin(&preset, &envelope, &registry)?;
+            catalogue.register_workspace(commands::WorkspaceDescriptor {
+                id: workspace,
+                title_key: "ui.plugin_workspace.panel".into(),
+                default_preset: preset,
+            })?;
+        }
+        let staged = self.catalogue.prepare(catalogue.state().clone())?;
+        self.catalogue.publish(staged);
+        Ok(())
+    }
+}

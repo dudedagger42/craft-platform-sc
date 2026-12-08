@@ -1416,7 +1416,7 @@ dependencies = [
 [[package]]
 name = "craft-addin"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=5094158ae9ed3bf3ffaf15a341bbbccc2237733b#5094158ae9ed3bf3ffaf15a341bbbccc2237733b"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=98e9ab4e4d6d31946e60e01a787bb3cb0e6d879a#98e9ab4e4d6d31946e60e01a787bb3cb0e6d879a"
 dependencies = [
  "craft-channel",
  "serde",
@@ -1426,7 +1426,7 @@ dependencies = [
 [[package]]
 name = "craft-addin-host"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=5094158ae9ed3bf3ffaf15a341bbbccc2237733b#5094158ae9ed3bf3ffaf15a341bbbccc2237733b"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=98e9ab4e4d6d31946e60e01a787bb3cb0e6d879a#98e9ab4e4d6d31946e60e01a787bb3cb0e6d879a"
 dependencies = [
  "craft-channel",
  "serde",
@@ -1436,7 +1436,7 @@ dependencies = [
 [[package]]
 name = "craft-channel"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=5094158ae9ed3bf3ffaf15a341bbbccc2237733b#5094158ae9ed3bf3ffaf15a341bbbccc2237733b"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=98e9ab4e4d6d31946e60e01a787bb3cb0e6d879a#98e9ab4e4d6d31946e60e01a787bb3cb0e6d879a"
 dependencies = [
  "serde",
  "serde_json",

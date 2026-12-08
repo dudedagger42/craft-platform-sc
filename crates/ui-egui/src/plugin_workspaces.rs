@@ -82,16 +82,19 @@ pub(crate) fn previous_layout_id(app: &SolveApp) -> Option<&WorkspaceId> {
 }
 
 pub(crate) fn builtin_available(app: &SolveApp, panel: &str) -> bool {
-    app.plugin_workspaces.active.as_ref().is_none_or(|workspace| workspace.spec.builtin_panels.iter().any(|id| id == panel))
+    !crate::addin_workspace_active(app)
+        && app.plugin_workspaces.active.as_ref().is_none_or(|workspace| workspace.spec.builtin_panels.iter().any(|id| id == panel))
 }
 
 /// Whether the plugin panel may open in the current layout. A plugin workspace shows exactly the
 /// panels it places; built-in workspaces open every declared panel as usual.
 pub(crate) fn panel_allowed(app: &SolveApp, plugin: &str, panel: &str) -> bool {
-    app.plugin_workspaces
-        .active
-        .as_ref()
-        .is_none_or(|workspace| workspace.plugin.id == plugin && workspace.spec.panels.iter().any(|(_, ids)| ids.iter().any(|id| id == panel)))
+    !crate::addin_workspace_active(app)
+        && app
+            .plugin_workspaces
+            .active
+            .as_ref()
+            .is_none_or(|workspace| workspace.plugin.id == plugin && workspace.spec.panels.iter().any(|(_, ids)| ids.iter().any(|id| id == panel)))
 }
 
 /// The identity the shared panel runtime gives one of a plugin's declared panels.

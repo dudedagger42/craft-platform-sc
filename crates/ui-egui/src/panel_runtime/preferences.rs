@@ -506,7 +506,7 @@ pub fn persistent_preferences_value(app: &crate::SolveApp) -> PanelResult<Option
     let mut value = preferences_value(app);
     // Startup restores host UI before asynchronous plugin discovery. Keep the plugin's
     // live arrangement, but select the workspace the user came from on disk.
-    if let Some(previous) = crate::plugin_workspaces::previous_layout_id(app)
+    if let Some(previous) = crate::plugin_workspaces::previous_layout_id(app).or_else(|| crate::addin_previous_layout(app))
         && let Some(integration) = &app.panel_runtime
         && let Some(raw) = &value
     {

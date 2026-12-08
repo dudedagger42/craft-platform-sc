@@ -55,6 +55,14 @@ pub fn tab_label(tab: &str) -> &str {
 
 /// Workspace switching has one lifecycle for menus and automation.
 pub fn enter(app: &mut crate::SolveApp, workspace: &str) -> Result<(), String> {
+    #[cfg(feature = "addins")]
+    if workspace.starts_with("addin:") {
+        return crate::addins::workspace::enter(app, workspace);
+    }
+    #[cfg(feature = "addins")]
+    if let Some(reason) = crate::addins::workspace::leave_best_effort(app) {
+        app.messages.push(&reason, true, crate::now_ms());
+    }
     if workspace.starts_with("plugin:") {
         return crate::plugin_workspaces::enter(app, workspace);
     }
@@ -1554,8 +1562,8 @@ pub fn starts_a_sketch(app: &crate::SolveApp, id: &str) -> bool {
 /// other tabs to remain usable for the rest of that context. Sketch takes precedence over sheet
 /// metal, and sheet metal over weldments.
 pub fn sync_context(app: &mut crate::SolveApp) {
-    // A plugin workspace owns the ribbon while it is shown.
-    if crate::plugin_workspaces::active_id(app).is_some() {
+    // A plugin or add-in workspace owns the ribbon while it is shown.
+    if crate::plugin_workspaces::active_id(app).is_some() || crate::addin_workspace_active(app) {
         return;
     }
     if sheet_scope(app) {

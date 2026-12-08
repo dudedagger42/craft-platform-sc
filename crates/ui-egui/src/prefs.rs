@@ -657,6 +657,7 @@ pub const PAGES: &[&str] = &[
     "Shortcuts",
     "Assistant",
     "Plugins",
+    "Add-ins",
     "Privacy",
 ];
 pub const PAGE_GENERAL: usize = 0;
@@ -673,7 +674,8 @@ pub const PAGE_PEN: usize = 10;
 pub const PAGE_SHORTCUTS: usize = 11;
 pub const PAGE_ASSISTANT: usize = 12;
 pub const PAGE_PLUGINS: usize = 13;
-pub const PAGE_PRIVACY: usize = 14;
+pub const PAGE_ADDINS: usize = 14;
+pub const PAGE_PRIVACY: usize = 15;
 /// What Preferences accepts for `parameter_list_rows`: `parameters.complete` answers at most 200.
 pub const PARAMETER_LIST_ROWS: std::ops::RangeInclusive<u16> = 5..=200;
 const WINDOW_PAGES: &[prefs_window::Page<SolveApp>] = &[
@@ -803,6 +805,15 @@ const WINDOW_PAGES: &[prefs_window::Page<SolveApp>] = &[
         scroll: true,
         draw: page_draw::<PAGE_PLUGINS>,
         defaults: page_defaults::<PAGE_PLUGINS>,
+    }),
+    prefs_window::Page::Host(prefs_window::HostPage {
+        icon: ui_kit::Icon::Kit("prefs_plugins"),
+        label: "Add-ins",
+        group: None,
+        handle: "prefs:page:Add-ins",
+        scroll: true,
+        draw: page_draw::<PAGE_ADDINS>,
+        defaults: page_defaults::<PAGE_ADDINS>,
     }),
     prefs_window::Page::Host(prefs_window::HostPage {
         icon: ui_kit::Icon::Kit("eye"),
@@ -3219,6 +3230,10 @@ fn draw_page(app: &mut SolveApp, ui: &mut egui::Ui, index: usize, t: &Tokens) {
         }
         PAGE_ASSISTANT => crate::agent_chat::settings::page(app, ui),
         PAGE_PLUGINS => crate::plugins::page(app, ui),
+        #[cfg(feature = "addins")]
+        PAGE_ADDINS => crate::addins::settings::page(app, ui),
+        #[cfg(not(feature = "addins"))]
+        PAGE_ADDINS => ui_kit::settings_page(ui, |ui| ui_kit::settings_heading(ui, "Add-ins", "Add-ins are not part of this build.")),
         PAGE_GENERAL => general::show(app, ui),
         PAGE_APPEARANCE => interface::appearance(app, ui),
         PAGE_LAYOUT => interface::layout(app, ui),
@@ -8541,6 +8556,7 @@ mod tests {
                 "Shortcuts",
                 "Assistant",
                 "Plugins",
+                "Add-ins",
                 "Privacy"
             ]
         );

@@ -321,6 +321,8 @@ pub mod navigation_slots;
 mod new_linked;
 pub mod new_window;
 pub use navigation::WebWheelGestures;
+#[cfg(feature = "addins")]
+pub(crate) mod addins;
 pub mod network_prompt;
 pub mod op_auto;
 pub mod opacity_menu;
@@ -360,8 +362,29 @@ mod plugin_themes_tests;
 pub(crate) mod plugin_tint;
 pub(crate) mod plugin_updates;
 pub(crate) mod plugin_workspaces;
-#[cfg(feature = "addins")]
-pub(crate) mod addins;
+
+/// A Craft add-in's workspace owns the ribbon and the docks (feature `addins`).
+pub(crate) fn addin_workspace_active(_app: &SolveApp) -> bool {
+    #[cfg(feature = "addins")]
+    return _app.addins.active.is_some();
+    #[cfg(not(feature = "addins"))]
+    false
+}
+
+/// The layout the user came from while an add-in workspace is open, saved in its place.
+pub(crate) fn addin_previous_layout(_app: &SolveApp) -> Option<&solidcraft_engine::panels::WorkspaceId> {
+    #[cfg(feature = "addins")]
+    return _app.addins.active.as_ref().and_then(|a| a.previous.as_ref()).map(|(_, layout)| layout);
+    #[cfg(not(feature = "addins"))]
+    None
+}
+
+pub(crate) fn addin_workspace_label(_app: &SolveApp) -> Option<(String, String)> {
+    #[cfg(feature = "addins")]
+    return addins::workspace::label(_app);
+    #[cfg(not(feature = "addins"))]
+    None
+}
 pub(crate) mod plugins;
 pub mod point_clouds;
 pub mod policy;

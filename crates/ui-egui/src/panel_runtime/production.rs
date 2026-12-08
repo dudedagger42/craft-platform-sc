@@ -1727,7 +1727,7 @@ struct ProductionServices {
 }
 impl AppPanelServices for ProductionServices {
     fn refresh_workspace(&mut self, workspace: &WorkspaceId) -> PanelResult<()> {
-        if !WORKSPACES.iter().any(|(id, _, _)| *id == workspace.0) && !workspace.0.starts_with("plugin:") {
+        if !WORKSPACES.iter().any(|(id, _, _)| *id == workspace.0) && !workspace.0.starts_with("plugin:") && !workspace.0.starts_with("addin.") {
             return Err(error(Rule::Placement, "unregistered application layout workspace"));
         }
         self.local.workspace = workspace.clone();
@@ -1754,7 +1754,7 @@ struct ProductionLocal {
 impl ProductionLocal {
     fn validate(&self, scope: &LocalScope, instance: &InstanceId) -> PanelResult<()> {
         scope.validate()?;
-        if Product::from_instance(instance).is_err() && !instance.0.starts_with("plugin.") {
+        if Product::from_instance(instance).is_err() && !instance.0.starts_with("plugin.") && !instance.0.starts_with("addin.") {
             return Err(error(Rule::MissingTarget, "unknown application panel"));
         }
         if scope.workspace != self.workspace || scope.document.as_ref() != Some(&self.document) || scope.viewport != self.viewport {
@@ -1906,7 +1906,7 @@ impl FramePanelContent for ProductionFrame<'_> {
         content: &mut dyn PanelController,
         services: &mut ContentServices<'_>,
     ) -> PanelResult<()> {
-        if context.instance.0.starts_with(super::plugin::PREFIX) {
+        if context.instance.0.starts_with(super::plugin::PREFIX) || context.instance.0.starts_with("addin.") {
             return content.render(slot, ui, context, services);
         }
         if slot == ContentSlot::Title {
