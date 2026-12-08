@@ -1,5 +1,7 @@
 //! Opt-in common panel runtime and retained production content bindings.
 //! Model/commands, controller state, presentation and layout have separate owners.
+#[cfg(feature = "addins")]
+mod addin;
 mod app;
 mod fixtures;
 mod plugin;

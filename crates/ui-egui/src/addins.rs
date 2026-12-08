@@ -1,16 +1,23 @@
 //! Craft add-ins (private trial spike, feature `addins`).
 //!
 //! An add-in is a separate program in a folder with an `addin.json`, found under
-//! `SOLIDCRAFT_ADDINS` (a path list) or `<exe dir>/addins`. Platform and capability blocks are
-//! decided from the manifest before anything starts, and shown in the workspace switcher. A
-//! started add-in runs as a supervised child process over the Craft channel; its panels are
-//! ui-intent modules whose trees it sends, drawn here by the kit's generic presenter. Input goes
-//! back as intents, in order, without blocking the frame.
+//! `SOLIDCRAFT_ADDINS` (a path list) or `<exe dir>/addins`. Each one is a full workspace in the
+//! workspace menu beside Design, Drawing and Render ([`workspace`]): its ribbon and docked panels
+//! are drawn at once from the manifest, while the program starts in the background; commands
+//! enable when it is ready. Its panels are ui-intent modules whose trees the program sends, drawn
+//! by the kit's generic presenter in the panel runtime's docks ([`bridge`]). Leaving the
+//! workspace keeps the program idle for a while (Preferences › Add-ins), then stops it; a running
+//! command keeps it alive, with a line at the bottom of the window.
+
+pub(crate) mod bridge;
+pub(crate) mod settings;
+pub(crate) mod workspace;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use craft_addin_host::craft_channel::commands::{self, CommandSpec};
 use craft_addin_host::craft_channel::design::{self, FacePick};
@@ -18,32 +25,78 @@ use craft_addin_host::craft_channel::frame::Limits;
 use craft_addin_host::craft_channel::message::core::{self, CapabilityVersion, Product};
 use craft_addin_host::craft_channel::message::{Class, Failure};
 use craft_addin_host::craft_channel::ui::{self as wire, ModuleDecl, Snapshot};
-use craft_addin_host::{Discovered, HostInfo, Incoming, Pending, Status, Supervisor, discover};
+use craft_addin_host::craft_channel::workspace::{self as ws_wire, Workspace};
+use craft_addin_host::{AddinProcess, Discovered, HostInfo, Incoming, LaunchSpec, Pending, Status, Supervisor, discover};
 use serde_json::{Value, json};
 
 use crate::SolveApp;
 use crate::ui_intent::{
-    Act, ActKind, Described, Dimensions, Effect, Frame, Host, HostCaps, InputSource, InstanceEpoch, Intent, IntentSink, Module, ModuleId, Node,
-    NodeId, NodeKind, Outcome, PointerPrecision, Role, Screen, Text, TextEntry, TextRole, ValueData,
+    Act, ActKind, Dimensions, Effect, Frame, Host, HostCaps, InputSource, InstanceEpoch, Intent, IntentSink, Module, ModuleId, Node, NodeId,
+    NodeKind, Outcome, PointerPrecision, Role, Screen, Text, TextEntry, TextRole, ValueData,
 };
+use settings::{Policy, Settings};
 
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+const START_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 pub(crate) struct State {
     scanned: bool,
     roots: Vec<PathBuf>,
     found: Vec<Discovered>,
+    settings: Settings,
+    settings_path: Option<PathBuf>,
     running: BTreeMap<String, Running>,
-    window: Option<String>,
-    manage: bool,
-    presentation: crate::ui_kit::PresentationState,
+    starting: BTreeMap<String, Starting>,
+    pub(crate) active: Option<workspace::Active>,
+    base_layout: Option<solidcraft_engine::panels::Layout>,
+    /// The layout to go back to when leaving could not switch at once (a tool was finishing).
+    restore: Option<(String, solidcraft_engine::panels::WorkspaceId)>,
+    /// Workspaces whose layout was set up this session.
+    laid_out: std::collections::BTreeSet<String>,
+    pub(crate) bridge: bridge::Bridge,
     field: Option<Field>,
     generation: u64,
+    timing: Option<Timing>,
+    timings: Vec<String>,
+    confirm_uninstall: Option<String>,
+    page_note: Option<String>,
+}
+
+/// How long opening a workspace took, for the trial's report and the Add-ins page.
+struct Timing {
+    addin: String,
+    cold: bool,
+    chosen: Instant,
+    ribbon: Option<Instant>,
+    drawn: Option<Instant>,
+    ready: Option<Instant>,
+    first_command: Option<Instant>,
+    logged: u8,
+}
+
+impl Timing {
+    fn new(addin: &str, cold: bool, chosen: Instant) -> Self {
+        Self { addin: addin.to_owned(), cold, chosen, ribbon: None, drawn: None, ready: None, first_command: None, logged: 0 }
+    }
+    fn ms(&self, at: Option<Instant>) -> String {
+        at.map_or_else(|| "-".into(), |t| format!("{} ms", t.saturating_duration_since(self.chosen).as_millis()))
+    }
+    fn line(&self) -> String {
+        format!(
+            "{} ({}): ribbon drawn {}, panels drawn {}, commands enabled {}, first command sent {}",
+            self.addin,
+            if self.cold { "cold" } else { "warm" },
+            self.ms(self.ribbon),
+            self.ms(self.drawn),
+            self.ms(self.ready),
+            self.ms(self.first_command)
+        )
+    }
 }
 
 /// An add-in's result coloured on a body: one value per position of the mesh it was sent.
 struct Field {
+    addin: String,
     body: String,
     mesh: Arc<solidcraft_engine::geom::Mesh>,
     values: Arc<Vec<f32>>,
@@ -64,17 +117,47 @@ struct Sent {
     next_revision: u64,
 }
 
+enum Req {
+    Describe(String),
+    Intent(String),
+    Command(String),
+}
+
 struct Running {
     sup: Supervisor,
     name: String,
     modules: Vec<(ModuleDecl, Arc<Mutex<Cache>>)>,
     commands: Vec<CommandSpec>,
-    inflight: Vec<(String, Pending)>,
+    workspaces: Vec<Workspace>,
+    inflight: Vec<(Req, Pending)>,
     seq: u64,
     stopped: Option<String>,
     sent: Sent,
-    /// The intent that has been running longest, for Stop: (request id, since).
-    busy: Option<(u64, std::time::Instant)>,
+    progress: Option<String>,
+    /// When the user left its workspace; `None` while it is open.
+    left_at: Option<Instant>,
+}
+
+impl Running {
+    fn command_running(&self) -> Option<(u64, &str)> {
+        self.inflight.iter().find_map(|(r, p)| match r {
+            Req::Command(title) => Some((p.id, title.as_str())),
+            _ => None,
+        })
+    }
+}
+
+struct Started {
+    process: AddinProcess,
+    modules: Vec<ModuleDecl>,
+    commands: Vec<CommandSpec>,
+    workspaces: Vec<Workspace>,
+}
+
+struct Starting {
+    spec: LaunchSpec,
+    name: String,
+    rx: Receiver<Result<Started, Failure>>,
 }
 
 #[derive(Default)]
@@ -146,7 +229,7 @@ fn set_value(node: &mut Node, id: &NodeId, data: &ValueData) -> bool {
     children.iter_mut().any(|child| set_value(child, id, data))
 }
 
-/// Intents from the add-in window are dispatched here, outside the desktop module frame.
+/// Intents from the docked add-in panels are dispatched here, outside the desktop module frame.
 struct WindowHost;
 
 impl Host for WindowHost {
@@ -177,6 +260,7 @@ fn host_info() -> HostInfo {
             offer(commands::NAME, commands::MAJOR, commands::MINOR),
             offer(design::DESIGN, design::MAJOR, design::MINOR),
             offer(design::VALUES, design::MAJOR, design::MINOR),
+            offer(ws_wire::NAME, ws_wire::MAJOR, ws_wire::MINOR),
         ],
         limits: Limits::default(),
     }
@@ -192,7 +276,28 @@ fn roots() -> Vec<PathBuf> {
 fn rescan(state: &mut State) {
     state.roots = roots();
     state.found = discover(&state.roots, &HostInfo::platform_here(), &host_info().offers);
+    if !state.scanned {
+        state.settings_path = settings::path(&state.roots);
+        state.settings = settings::load(state.settings_path.as_deref());
+    }
     state.scanned = true;
+}
+
+/// The first scan, then the add-ins that start with SolidCraft.
+fn ensure_scanned(app: &mut SolveApp) {
+    if app.addins.scanned {
+        return;
+    }
+    rescan(&mut app.addins);
+    let at_startup: Vec<String> = installed(app)
+        .iter()
+        .filter_map(|d| id_of(d))
+        .filter(|id| app.addins.settings.of(id).policy == Policy::AtStartup)
+        .map(str::to_owned)
+        .collect();
+    for id in at_startup {
+        launch(app, &id);
+    }
 }
 
 fn name_of(d: &Discovered) -> String {
@@ -203,26 +308,67 @@ fn id_of(d: &Discovered) -> Option<&str> {
     d.manifest.as_ref().map(|m| m.id.as_str())
 }
 
-/// The add-ins as switcher entries, each enabled only when it can run here, then "Add more...".
-pub(crate) fn switcher_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
-    let mut items: Vec<_> = app
-        .addins
-        .found
-        .iter()
-        .filter_map(|d| {
-            let id = id_of(d)?;
-            let mut item = crate::context_menu::act("ui.addins.open", &name_of(d), "").with(json!({ "addin": id }));
-            if app.addins.window.as_deref() == Some(id) {
-                item = item.key("current");
+/// One folder per add-in: the version the user updated to, else the first found. Folders whose
+/// manifest cannot be read are listed too, so the user sees why.
+fn installed(app: &SolveApp) -> Vec<&Discovered> {
+    let mut out: Vec<&Discovered> = Vec::new();
+    for d in &app.addins.found {
+        let Some(id) = id_of(d) else {
+            out.push(d);
+            continue;
+        };
+        let pinned = app.addins.settings.of(id).folder;
+        if let Some(i) = out.iter().position(|o| id_of(o) == Some(id)) {
+            if pinned.as_ref() == Some(&d.dir) {
+                out[i] = d;
             }
-            if let Status::Blocked(f) = &d.status {
+        } else {
+            out.push(d);
+        }
+    }
+    out
+}
+
+fn usable(app: &SolveApp, id: &str) -> bool {
+    app.addins.settings.of(id).enabled && installed(app).iter().any(|d| id_of(d) == Some(id) && matches!(d.status, Status::Available(_)))
+}
+
+fn ready(app: &SolveApp, id: &str) -> bool {
+    app.addins.running.get(id).is_some_and(|r| r.stopped.is_none())
+}
+
+/// The add-ins' workspaces for the workspace menu, then "Add more...".
+pub(crate) fn switcher_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
+    let mut items = Vec::new();
+    for d in installed(app) {
+        let Some(id) = id_of(d) else { continue };
+        let per = app.addins.settings.of(id);
+        if !per.enabled || !per.in_dropdown {
+            continue;
+        }
+        let declared = workspace::declaration(app, id, None);
+        let name = declared.as_ref().map_or_else(|| name_of(d), |w| w.name.clone());
+        let ws = declared.as_ref().map(|w| w.id.clone()).unwrap_or_default();
+        let mut item = crate::context_menu::act("ui.addins.open", &name, "prefs_plugins").with(json!({ "addin": id, "workspace": ws }));
+        if app.addins.active.as_ref().is_some_and(|a| a.addin == id) {
+            item = item.key("current");
+        }
+        match &d.status {
+            Status::Blocked(f) => {
                 item = item.on(false);
                 item.tip = Some(f.message().to_owned());
             }
-            Some(item)
-        })
-        .collect();
-    items.push(crate::context_menu::act("ui.addins.manage", "Add more...", ""));
+            Status::Available(_) if declared.is_none() => {
+                item = item.on(false);
+                item.tip = Some(format!("{name} has no workspace to open."));
+            }
+            Status::Available(_) => {}
+        }
+        items.push(item);
+    }
+    if app.addins.settings.show_add_more {
+        items.push(crate::context_menu::act("ui.addins.manage", "Add more...", ""));
+    }
     items
 }
 
@@ -230,87 +376,247 @@ pub(crate) fn run(app: &mut SolveApp, action: &str, params: &Value) {
     match action {
         "ui.addins.manage" => {
             rescan(&mut app.addins);
-            app.addins.manage = true;
+            crate::prefs::open_at(app, crate::prefs::PAGE_ADDINS);
         }
         "ui.addins.open" => {
-            if let Some(id) = params.get("addin").and_then(Value::as_str) {
-                open(app, id);
+            let addin = params.get("addin").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let ws = params.get("workspace").and_then(Value::as_str).unwrap_or_default().to_owned();
+            if let Err(e) = crate::workspace::enter(app, &workspace::host_id(&addin, &ws)) {
+                app.set_status(e, true);
             }
         }
         _ => {}
     }
 }
 
-fn open(app: &mut SolveApp, id: &str) {
-    if !app.addins.scanned {
-        rescan(&mut app.addins);
+/// Starts the add-in's program on a background thread; [`poll_starting`] takes it over.
+fn launch(app: &mut SolveApp, id: &str) {
+    if app.addins.starting.contains_key(id) || app.addins.running.get(id).is_some_and(|r| r.stopped.is_none()) || !usable(app, id) {
+        return;
     }
-    let Some(found) = app.addins.found.iter().find(|d| id_of(d) == Some(id)).cloned() else { return };
-    let spec = match &found.status {
-        Status::Available(spec) => spec.clone(),
-        Status::Blocked(f) => {
-            app.set_status(f.message().to_owned(), false);
-            return;
+    let Some(d) = installed(app).into_iter().find(|d| id_of(d) == Some(id)) else { return };
+    let Status::Available(spec) = &d.status else { return };
+    let (spec, name) = (spec.clone(), name_of(d));
+    let (tx, rx) = mpsc::channel();
+    let thread_spec = spec.clone();
+    let started = std::thread::Builder::new().name(format!("craft-addin-start-{id}")).spawn(move || {
+        let _ = tx.send(start_process(&thread_spec));
+    });
+    match started {
+        Ok(_) => {
+            app.addins.starting.insert(id.to_owned(), Starting { spec, name, rx });
         }
-    };
-    let needs_start = app.addins.running.get_mut(id).is_none_or(|r| r.stopped.is_some() || r.sup.current().is_none_or(|p| !p.is_running()));
-    if needs_start {
-        let mut sup = Supervisor::new(spec, host_info());
-        sup.timeout = START_TIMEOUT;
-        let name = name_of(&found);
-        match start(app, id, &name, sup) {
-            Ok(running) => {
-                app.addins.running.insert(id.to_owned(), running);
-            }
-            Err(f) => {
-                app.set_status(format!("{name}: {}", f.message()), f.class() == Class::Defect);
-                return;
-            }
-        }
+        Err(e) => app.set_status(format!("{name} could not start: {e}"), true),
     }
-    app.addins.window = Some(id.to_owned());
 }
 
-fn start(app: &mut SolveApp, id: &str, name: &str, mut sup: Supervisor) -> Result<Running, Failure> {
-    let process = sup.process()?;
+fn start_process(spec: &LaunchSpec) -> Result<Started, Failure> {
+    let process = AddinProcess::launch(spec, &host_info(), START_TIMEOUT)?;
     let modules: wire::Modules = serde_json::from_value(process.call(wire::MODULES, &json!({}), START_TIMEOUT)?)
         .map_err(|e| core::Code::Protocol.failure("The add-in's module list is malformed.").with_detail(e.to_string()))?;
-    let commands = match process.call(commands::LIST, &json!({}), START_TIMEOUT) {
-        Ok(v) => serde_json::from_value::<commands::List>(v).map(|l| l.commands).unwrap_or_default(),
-        Err(_) => Vec::new(),
+    let commands = process
+        .call(commands::LIST, &json!({}), START_TIMEOUT)
+        .ok()
+        .and_then(|v| serde_json::from_value::<commands::List>(v).ok())
+        .map(|l| l.commands)
+        .unwrap_or_default();
+    let workspaces = if process.negotiated.minor(ws_wire::NAME, ws_wire::MAJOR).is_some() {
+        process
+            .call(ws_wire::LIST, &json!({}), START_TIMEOUT)
+            .ok()
+            .and_then(|v| serde_json::from_value::<ws_wire::Workspaces>(v).ok())
+            .map(|l| l.workspaces)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
     };
+    Ok(Started { process, modules: modules.modules, commands, workspaces })
+}
+
+fn poll_starting(app: &mut SolveApp) {
+    let ids: Vec<String> = app.addins.starting.keys().cloned().collect();
+    for id in ids {
+        let result = match app.addins.starting.get(&id).map(|s| s.rx.try_recv()) {
+            Some(Ok(r)) => r,
+            Some(Err(TryRecvError::Empty)) | None => continue,
+            Some(Err(TryRecvError::Disconnected)) => Err(core::Code::Internal.failure("The add-in's start thread ended.")),
+        };
+        let Some(starting) = app.addins.starting.remove(&id) else { continue };
+        match result {
+            Ok(started) => adopt(app, &id, starting, started),
+            Err(f) => {
+                let text = format!("{} could not start: {}", starting.name, f.message());
+                set_notes(app, &id, Some(text.clone()));
+                app.set_status(text, f.class() == Class::Defect);
+            }
+        }
+    }
+}
+
+fn set_notes(app: &SolveApp, id: &str, note: Option<String>) {
+    let Some(active) = app.addins.active.as_ref().filter(|a| a.addin == id) else { return };
+    if let Ok(mut b) = app.addins.bridge.0.try_borrow_mut() {
+        for p in &active.decl.panels {
+            b.views.entry(p.module.clone()).or_default().note = note.clone();
+        }
+    }
+}
+
+fn adopt(app: &mut SolveApp, id: &str, starting: Starting, started: Started) {
+    let mut sup = Supervisor::new(starting.spec, host_info());
+    sup.timeout = START_TIMEOUT;
+    sup.adopt(started.process);
     let epoch = sup.generation;
     let mut placed = Vec::new();
-    for decl in modules.modules {
+    for decl in started.modules {
         // Module ids are namespaced by add-in so one cannot take another's (or the host's) id.
         let owned = decl.id.strip_prefix(id).is_some_and(|rest| rest.starts_with('.'));
         let Ok(module_id) = ModuleId::new(decl.id.clone()) else { continue };
         if !owned {
             log::warn!("Add-in {id}: module {} is outside its namespace", decl.id);
+            if let Ok(mut b) = app.addins.bridge.0.try_borrow_mut() {
+                b.views.entry(decl.id.clone()).or_default().note =
+                    Some(format!("{} cannot show this panel: its id {} is not under {id}.", starting.name, decl.id));
+            }
             continue;
         }
         let cache = Arc::new(Mutex::new(Cache { epoch, ..Cache::default() }));
         app.ui_runtime.register(Box::new(RemoteModule { id: module_id, cache: cache.clone() }));
+        if let Ok(mut b) = app.addins.bridge.0.try_borrow_mut() {
+            b.views.entry(decl.id.clone()).or_default().title = format!("{} · {}", starting.name, decl.title);
+        }
         placed.push((decl, cache));
     }
+    let open = app.addins.active.as_ref().filter(|a| a.addin == id).map(|a| a.decl.id.clone());
     let mut running = Running {
         sup,
-        name: name.to_owned(),
+        name: starting.name,
         modules: placed,
-        commands,
+        commands: started.commands,
+        workspaces: started.workspaces,
         inflight: Vec::new(),
         seq: 0,
         stopped: None,
         sent: Sent::default(),
-        busy: None,
+        progress: None,
+        left_at: if open.is_some() { None } else { Some(Instant::now()) },
     };
-    for (decl, _) in &running.modules {
-        if let Some(p) = running.sup.current() {
-            let pending = p.request(wire::DESCRIBE, &wire::Describe { module: decl.id.clone() });
-            running.inflight.push((decl.id.clone(), pending));
+    if let Some(p) = running.sup.current() {
+        for (decl, _) in &running.modules {
+            running.inflight.push((Req::Describe(decl.id.clone()), p.request(wire::DESCRIBE, &wire::Describe { module: decl.id.clone() })));
+        }
+        if let Some(ws) = &open {
+            let _ = p.conn.notify(ws_wire::ENTER, &workspace::switch_note(ws));
         }
     }
-    Ok(running)
+    let placed: Vec<String> = running.modules.iter().map(|(d, _)| d.id.clone()).collect();
+    app.addins.running.insert(id.to_owned(), running);
+    if let Ok(mut b) = app.addins.bridge.0.try_borrow_mut() {
+        for module in placed {
+            b.views.entry(module).or_default().note = None;
+        }
+    }
+    if let Some(t) = app.addins.timing.as_mut().filter(|t| t.addin == id && t.ready.is_none()) {
+        t.ready = Some(Instant::now());
+    }
+}
+
+/// The user opened one of the add-in's workspaces.
+fn entered(app: &mut SolveApp, id: &str, ws: &str) {
+    match app.addins.running.get_mut(id).filter(|r| r.stopped.is_none()) {
+        Some(r) => {
+            r.left_at = None;
+            if let Some(p) = r.sup.current() {
+                let _ = p.conn.notify(ws_wire::ENTER, &workspace::switch_note(ws));
+            }
+            if let Some(t) = app.addins.timing.as_mut().filter(|t| t.ready.is_none()) {
+                t.ready = Some(Instant::now());
+            }
+        }
+        None => launch(app, id),
+    }
+}
+
+/// The user left it: the program idles until the grace period ends.
+fn left(app: &mut SolveApp, id: &str, ws: &str) {
+    if let Some(r) = app.addins.running.get_mut(id) {
+        r.left_at = Some(Instant::now());
+        if let Some(p) = r.sup.current() {
+            let _ = p.conn.notify(ws_wire::LEAVE, &workspace::switch_note(ws));
+        }
+    }
+    report_timing(app, true);
+}
+
+/// Stops the add-in's program off the UI thread. Its result leaves the view.
+fn stop(app: &mut SolveApp, id: &str) {
+    app.addins.starting.remove(id);
+    if let Some(mut r) = app.addins.running.remove(id)
+        && let Some(p) = r.sup.take()
+    {
+        let _ = std::thread::Builder::new().name("craft-addin-stop".into()).spawn(move || p.shutdown(Duration::from_secs(2)));
+    }
+    if app.addins.field.as_ref().is_some_and(|f| f.addin == id) {
+        app.addins.field = None;
+    }
+    let name = installed(app).into_iter().find(|d| id_of(d) == Some(id)).map(name_of).unwrap_or_default();
+    set_notes(app, id, Some(format!("{name} stopped.")));
+}
+
+fn settings_changed(app: &mut SolveApp) {
+    settings::save(app.addins.settings_path.as_deref(), &app.addins.settings);
+    let off: Vec<String> = app.addins.running.keys().filter(|id| !app.addins.settings.of(id).enabled).cloned().collect();
+    for id in off {
+        if workspace::active_addin(app) == Some(id.as_str())
+            && let Some(reason) = workspace::leave_best_effort(app)
+        {
+            app.set_status(reason, true);
+        }
+        stop(app, &id);
+    }
+}
+
+fn run_command(app: &mut SolveApp, id: &str, command: &str) {
+    let Some(r) = app.addins.running.get_mut(id) else { return };
+    // The command acts on the selection the user sees now, which may be newer than the last
+    // frame's sync.
+    sync_design(&app.session, r);
+    let title = r.commands.iter().find(|c| c.name == command).map_or_else(|| command.to_owned(), |c| c.title.clone());
+    let Some(p) = r.sup.current() else { return };
+    let pending = p.request(commands::RUN, &commands::Run { name: command.to_owned(), params: json!({}) });
+    r.inflight.push((Req::Command(title), pending));
+    if let Some(t) = app.addins.timing.as_mut().filter(|t| t.addin == id && t.first_command.is_none()) {
+        t.first_command = Some(Instant::now());
+    }
+}
+
+fn report_timing(app: &mut SolveApp, done: bool) {
+    let Some(t) = app.addins.timing.as_mut() else { return };
+    if t.drawn.is_none()
+        && let Some(first) = app.addins.bridge.0.try_borrow().ok().and_then(|b| b.first_draw)
+    {
+        t.drawn = Some(first);
+    }
+    let stage = u8::from(t.drawn.is_some() && t.ready.is_some()) + u8::from(t.first_command.is_some());
+    if stage > t.logged || (done && stage == 0) {
+        t.logged = stage;
+        let line = t.line();
+        log::info!("craft add-in timing: {line}");
+        if let Some(dir) = app.addins.settings_path.as_ref().and_then(|p| p.parent()) {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("addins-timings.log")) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        if t.logged == 1 || app.addins.timings.is_empty() {
+            app.addins.timings.push(line);
+        } else if let Some(last) = app.addins.timings.last_mut() {
+            *last = line;
+        }
+    }
+    if done {
+        app.addins.timing = None;
+    }
 }
 
 fn accept(cache: &Arc<Mutex<Cache>>, snapshot: Snapshot) {
@@ -399,19 +705,24 @@ fn sync_design(session: &solidcraft_engine::Session, running: &mut Running) {
     }
 }
 
+/// The add-in's result shown on a body, only while its workspace is open.
+fn shown_field(app: &SolveApp) -> Option<&Field> {
+    app.addins.field.as_ref().filter(|f| workspace::active_addin(app) == Some(f.addin.as_str()))
+}
+
 /// What a body is coloured by, while an add-in's result for its current mesh is shown.
 pub(crate) fn field_of(app: &SolveApp, b: &solidcraft_engine::doc::ModelBody) -> Option<(Arc<solidcraft_engine::geom::Mesh>, Arc<Vec<f32>>)> {
-    let f = app.addins.field.as_ref()?;
+    let f = shown_field(app)?;
     (f.body == b.name && Arc::ptr_eq(&f.mesh, &b.mesh())).then(|| (f.mesh.clone(), f.values.clone()))
 }
 
 /// Changes whenever the shown result does; 0 while none is shown.
 pub(crate) fn field_generation(app: &SolveApp) -> u64 {
-    app.addins.field.as_ref().map_or(0, |f| f.generation)
+    shown_field(app).map_or(0, |f| f.generation)
 }
 
 pub(crate) fn field_mode(app: &SolveApp) -> Option<solidcraft_viewport::AnalysisMode> {
-    let f = app.addins.field.as_ref()?;
+    let f = shown_field(app)?;
     Some(solidcraft_viewport::AnalysisMode::Values { low: f.low, high: f.high })
 }
 
@@ -420,7 +731,7 @@ pub(crate) fn field_mode(app: &SolveApp) -> Option<solidcraft_viewport::Analysis
 pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
     let mut messages = Vec::new();
     let mut field: Option<Option<Field>> = None;
-    for running in app.addins.running.values_mut() {
+    for (id, running) in app.addins.running.iter_mut() {
         if running.stopped.is_none() {
             sync_design(&app.session, running);
         }
@@ -437,6 +748,7 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                     {
                         app.addins.generation += 1;
                         field = Some(Some(Field {
+                            addin: id.clone(),
                             body: show.body,
                             mesh,
                             values: Arc::new(show.values.iter().map(|v| v.unwrap_or(f32::NAN)).collect()),
@@ -455,6 +767,11 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                     {
                         accept(cache, s);
                     }
+                }
+                Incoming::Notify { method, params } if method == core::PROGRESS => {
+                    let fraction = params.get("fraction").and_then(Value::as_f64).map(|f| format!(" {:.0} %", f * 100.0)).unwrap_or_default();
+                    let message = params.get("message").and_then(Value::as_str).unwrap_or_default();
+                    running.progress = Some(format!("{message}{fraction}"));
                 }
                 Incoming::Notify { method, params } if method == core::LOG => {
                     log::info!("{}: {}", running.name, params.get("message").and_then(Value::as_str).unwrap_or_default());
@@ -478,22 +795,18 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                     act: serde_json::to_value(&intent.act).unwrap_or(Value::Null),
                     phase: serde_json::to_value(intent.phase).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
                 };
-                let pending = process.request(wire::INTENT, &wire_intent);
-                if running.busy.is_none() {
-                    running.busy = Some((pending.id, std::time::Instant::now()));
-                }
-                running.inflight.push((decl.id.clone(), pending));
+                running.inflight.push((Req::Intent(decl.id.clone()), process.request(wire::INTENT, &wire_intent)));
             }
         }
         let mut still = Vec::new();
-        for (module, pending) in running.inflight.drain(..) {
+        for (req, pending) in running.inflight.drain(..) {
             let Some(result) = pending.try_take() else {
-                still.push((module, pending));
+                still.push((req, pending));
                 continue;
             };
-            let Some((_, cache)) = running.modules.iter().find(|(d, _)| d.id == module) else { continue };
-            match result {
-                Ok(v) => {
+            match (req, result) {
+                (Req::Describe(module) | Req::Intent(module), Ok(v)) => {
+                    let Some((_, cache)) = running.modules.iter().find(|(d, _)| d.id == module) else { continue };
                     let snapshot = serde_json::from_value::<wire::Applied>(v.clone())
                         .ok()
                         .and_then(|a| a.snapshot)
@@ -502,12 +815,14 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                         accept(cache, s);
                     }
                 }
-                Err(f) => messages.push((format!("{}: {}", running.name, f.message()), f.class() == Class::Defect)),
+                (Req::Command(_), Ok(_)) => {}
+                (Req::Command(title), Err(f)) => messages.push((format!("{}: {title}: {}", running.name, f.message()), f.class() == Class::Defect)),
+                (_, Err(f)) => messages.push((format!("{}: {}", running.name, f.message()), f.class() == Class::Defect)),
             }
         }
         running.inflight = still;
-        if running.busy.is_some_and(|(id, _)| !running.inflight.iter().any(|(_, p)| p.id == id)) {
-            running.busy = None;
+        if running.command_running().is_none() {
+            running.progress = None;
         }
         if !running.inflight.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
@@ -521,68 +836,10 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
     }
 }
 
-/// The add-in panel window and the Add-ins page.
-pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
-    if !app.addins.scanned {
-        rescan(&mut app.addins);
-    }
-    tick(app, ctx);
-    show_panel(app, ctx);
-    show_manage(app, ctx);
-}
-
-fn show_panel(app: &mut SolveApp, ctx: &egui::Context) {
-    let Some(id) = app.addins.window.clone() else { return };
-    let Some(running) = app.addins.running.get(&id) else { return };
-    let title = running.name.clone();
-    let stopped = running.stopped.clone();
-    let module_ids: Vec<String> = running.modules.iter().map(|(d, _)| d.id.clone()).collect();
-    let busy = running.busy;
-    let pid = app.addins.running.get_mut(&id).and_then(|r| r.sup.current().map(|p| p.id()));
-    let mut visible = true;
-    let mut restart = false;
-    let mut stop = false;
-    let legend = app.addins.field.as_ref().map(|f| (format!("{} on {}", f.title, f.body), f.unit.clone(), f.low, f.high));
-    let mut presentation = std::mem::take(&mut app.addins.presentation);
-    let sink = app.ui_runtime.post();
-    let mut presented: Vec<Arc<Described>> = Vec::new();
-    egui::Window::new(format!("{title}  (add-in)"))
-        .id(egui::Id::unique(("craft-addin-window", &id)))
-        .open(&mut visible)
-        .default_width(320.0)
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, 120.0))
-        .resizable(true)
-        .show(ctx, |ui| {
-            match (&stopped, pid) {
-                (Some(reason), _) => {
-                    ui.colored_label(ui.visuals().warn_fg_color, reason);
-                    restart = ui.button("Restart add-in").clicked();
-                }
-                (None, Some(pid)) => {
-                    ui.horizontal(|ui| {
-                        ui.weak(format!("Running as process {pid}"));
-                        if busy.is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(400)) {
-                            ctx.request_repaint_after(Duration::from_millis(100));
-                            stop = ui.button("Stop").clicked();
-                        }
-                    });
-                }
-                (None, None) => {}
-            }
-            if let Some((title, unit, low, high)) = &legend {
-                legend_bar(ui, title, unit, *low, *high);
-            }
-            ui.separator();
-            egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ctx.content_rect().height() * 0.7).show(ui, |ui| {
-                for module in &module_ids {
-                    if let Some(described) = app.ui_runtime.placement(app, module, None) {
-                        crate::ui_kit::present::present(ui, &described, &mut presentation, &sink);
-                        presented.push(described);
-                    }
-                }
-            });
-        });
-    app.addins.presentation = presentation;
+/// Describes the open workspace's modules for its docked panels and hands their intents to the
+/// modules. Called once per frame.
+fn feed_panels(app: &mut SolveApp) {
+    let presented = app.addins.bridge.0.try_borrow_mut().map(|mut b| std::mem::take(&mut b.presented)).unwrap_or_default();
     if !presented.is_empty() {
         let mut rt = std::mem::take(&mut app.ui_runtime);
         for described in &presented {
@@ -593,100 +850,145 @@ fn show_panel(app: &mut SolveApp, ctx: &egui::Context) {
         }
         app.ui_runtime = rt;
     }
-    if stop
-        && let Some((request, _)) = busy
+    let Some(active) = app.addins.active.as_ref() else { return };
+    let addin = active.addin.clone();
+    let modules: Vec<String> = active.decl.panels.iter().map(|p| p.module.clone()).collect();
+    let stopped = app.addins.running.get(&addin).and_then(|r| r.stopped.clone());
+    let registered = app.addins.running.get(&addin).is_some_and(|r| r.stopped.is_none());
+    for module in modules {
+        let previous = app.addins.bridge.0.try_borrow().ok().and_then(|b| b.views.get(&module).and_then(|v| v.described.clone()));
+        let described = if registered { app.ui_runtime.placement(app, &module, previous.as_ref()) } else { previous };
+        if let Ok(mut b) = app.addins.bridge.0.try_borrow_mut() {
+            let view = b.views.entry(module).or_default();
+            view.described = described;
+            if let Some(reason) = &stopped {
+                view.note = Some(reason.clone());
+            }
+        }
+    }
+    let restart = app.addins.bridge.0.try_borrow_mut().map(|mut b| std::mem::take(&mut b.restart)).unwrap_or(false);
+    if restart {
+        stop(app, &addin);
+        launch(app, &addin);
+        set_notes(app, &addin, Some("Restarting...".into()));
+    }
+}
+
+/// Idle add-ins stop after the grace period, unless a command is still running or the user
+/// chose to keep them.
+fn stop_idle(app: &mut SolveApp, ctx: &egui::Context) {
+    let idle = app.addins.settings.idle();
+    let due: Vec<String> = app
+        .addins
+        .running
+        .iter()
+        .filter(|(id, r)| {
+            app.addins.settings.of(id).policy == Policy::WhenOpen
+                && r.command_running().is_none()
+                && r.left_at.is_some_and(|t| t.elapsed() >= idle)
+                && workspace::active_addin(app) != Some(id.as_str())
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in due {
+        log::info!("craft add-in {id}: idle, stopping");
+        stop(app, &id);
+    }
+    if app.addins.running.values().any(|r| r.left_at.is_some()) {
+        ctx.request_repaint_after(Duration::from_secs(5));
+    }
+}
+
+/// The add-ins' frame: start, pump, feed the panels, idle out, and the background line.
+pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
+    ensure_scanned(app);
+    poll_starting(app);
+    if app.addins.settings.prewarm && app.viewport.context_menu.is_some() && matches!(app.menu.target, crate::context_menu::Target::Workspace) {
+        let ids: Vec<String> = installed(app).iter().filter_map(|d| id_of(d).map(str::to_owned)).collect();
+        for id in ids {
+            if workspace::declaration(app, &id, None).is_some() {
+                launch(app, &id);
+            }
+        }
+    }
+    if !app.addins.starting.is_empty() {
+        ctx.request_repaint_after(Duration::from_millis(15));
+    }
+    // Snapshots, progress and results arrive between frames: an open add-in workspace polls
+    // for them while the window is otherwise idle.
+    if app.addins.active.as_ref().is_some_and(|a| app.addins.running.contains_key(&a.addin)) {
+        ctx.request_repaint_after(Duration::from_millis(200));
+    }
+    workspace::retry_restore(app, ctx);
+    tick(app, ctx);
+    feed_panels(app);
+    stop_idle(app, ctx);
+    report_timing(app, false);
+    show_jobs(app, ctx);
+    show_legend(app, ctx);
+}
+
+/// A line per add-in with a command running, with Stop: the solve goes on when the user leaves
+/// the workspace.
+fn show_jobs(app: &mut SolveApp, ctx: &egui::Context) {
+    let jobs: Vec<(String, String, u64)> = app
+        .addins
+        .running
+        .iter()
+        .filter_map(|(id, r)| {
+            let (request, title) = r.command_running()?;
+            let progress = r.progress.clone().unwrap_or_else(|| "working...".into());
+            Some((id.clone(), format!("{}: {title} - {progress}", r.name), request))
+        })
+        .collect();
+    if jobs.is_empty() {
+        return;
+    }
+    ctx.request_repaint_after(Duration::from_millis(100));
+    let mut cancel = None;
+    let mut open = None;
+    egui::Area::new(egui::Id::unique("craft-addin-jobs")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -48.0)).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            for (id, text, request) in &jobs {
+                ui.horizontal(|ui| {
+                    ui.label(text);
+                    let r = crate::ui_kit::button(ui, "Stop", crate::ui_kit::Button::Small);
+                    crate::scenario::publish_target(&format!("addin:job-stop:{id}"), r.rect);
+                    if r.clicked() {
+                        cancel = Some((id.clone(), *request));
+                    }
+                    if workspace::active_addin(app) != Some(id.as_str()) && crate::ui_kit::button(ui, "Show", crate::ui_kit::Button::Small).clicked()
+                    {
+                        open = Some(id.clone());
+                    }
+                });
+            }
+        });
+    });
+    if let Some((id, request)) = cancel
         && let Some(p) = app.addins.running.get_mut(&id).and_then(|r| r.sup.current())
     {
         p.conn.cancel(request);
     }
-    if restart {
-        app.addins.running.remove(&id);
-        open(app, &id);
-    } else if !visible {
-        app.addins.window = None;
+    if let Some(id) = open
+        && let Some(ws) = workspace::declaration(app, &id, None)
+        && let Err(e) = crate::workspace::enter(app, &workspace::host_id(&id, &ws.id))
+    {
+        app.set_status(e, true);
     }
 }
 
-fn show_manage(app: &mut SolveApp, ctx: &egui::Context) {
-    if !app.addins.manage {
-        return;
-    }
-    let mut visible = true;
-    let mut action: Option<(&'static str, String)> = None;
-    egui::Window::new("Add-ins").id(egui::Id::unique("craft-addins-page")).open(&mut visible).default_width(480.0).collapsible(false).show(
-        ctx,
-        |ui| {
-            ui.label("Add-ins are separate Craft programs that show their tools inside SolidCraft.");
-            ui.weak("To install one, copy or unzip its folder (the one holding addin.json) into:");
-            for root in &app.addins.roots {
-                ui.monospace(root.display().to_string());
-            }
-            if app.addins.roots.is_empty() {
-                ui.weak("(no folder: set SOLIDCRAFT_ADDINS)");
-            }
-            ui.add_space(8.0);
-            if app.addins.found.is_empty() {
-                ui.label("No add-ins found.");
-            }
-            for d in &app.addins.found {
-                ui.separator();
-                let name = name_of(d);
-                let version = d.manifest.as_ref().map(|m| m.version.clone()).unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.strong(&name);
-                    ui.weak(&version);
-                });
-                match (&d.status, id_of(d)) {
-                    (Status::Available(_), Some(id)) => {
-                        let running = app.addins.running.get(id).is_some_and(|r| r.stopped.is_none());
-                        ui.horizontal(|ui| {
-                            ui.label(if running { "Installed, running" } else { "Installed" });
-                            if ui.button("Open").clicked() {
-                                action = Some(("open", id.to_owned()));
-                            }
-                            if running && ui.button("Stop").clicked() {
-                                action = Some(("stop", id.to_owned()));
-                            }
-                        });
-                        if let Some(r) = app.addins.running.get(id)
-                            && !r.commands.is_empty()
-                        {
-                            let names: Vec<_> = r.commands.iter().map(|c| format!("{id}.{}", c.name)).collect();
-                            ui.weak(format!("Commands: {}", names.join(", ")));
-                        }
-                    }
-                    (Status::Blocked(f), _) => {
-                        let text = match f.class() {
-                            Class::Block => f.message().to_owned(),
-                            _ => format!("Cannot be used: {}", f.message()),
-                        };
-                        ui.colored_label(ui.visuals().warn_fg_color, text);
-                    }
-                    (Status::Available(_), None) => {}
-                }
-            }
-            ui.separator();
-            if ui.button("Look again").clicked() {
-                action = Some(("rescan", String::new()));
-            }
-        },
-    );
-    match action {
-        Some(("open", id)) => open(app, &id),
-        Some(("stop", id)) => {
-            if let Some(mut r) = app.addins.running.remove(&id) {
-                r.sup.stop(Duration::from_secs(2));
-            }
-            if app.addins.window.as_deref() == Some(id.as_str()) {
-                app.addins.window = None;
-            }
-        }
-        Some(("rescan", _)) => rescan(&mut app.addins),
-        _ => {}
-    }
-    if !visible {
-        app.addins.manage = false;
-    }
+/// The colour ramp of the shown result, in the view's bottom-left corner.
+fn show_legend(app: &SolveApp, ctx: &egui::Context) {
+    let Some(f) = shown_field(app) else { return };
+    let corner = app.viewport.layout.as_ref().map_or_else(|| ctx.content_rect().left_bottom(), |l| l.middle.left_bottom());
+    let (title, unit, low, high) = (format!("{} on {}", f.title, f.body), f.unit.clone(), f.low, f.high);
+    egui::Area::new(egui::Id::unique("craft-addin-legend")).fixed_pos(corner + egui::vec2(16.0, -110.0)).interactable(false).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.set_width(270.0);
+            legend_bar(ui, &title, &unit, low, high);
+        });
+    });
 }
 
 /// The colour ramp of an add-in result, low to high, as the viewport draws it (the
@@ -715,8 +1017,10 @@ fn legend_bar(ui: &mut egui::Ui, title: &str, unit: &str, low: f64, high: f64) {
 }
 
 fn short(v: f64) -> String {
+    if v == 0.0 {
+        return "0".into();
+    }
     match v.abs() {
-        a if a == 0.0 => "0".into(),
         a if a >= 1000.0 => format!("{v:.0}"),
         a if a >= 10.0 => format!("{v:.1}"),
         a if a >= 0.1 => format!("{v:.2}"),
