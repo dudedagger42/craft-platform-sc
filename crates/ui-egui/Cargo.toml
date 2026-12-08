@@ -74,7 +74,7 @@ solidcraft-space-mouse = { workspace = true, features = ["serde"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
-craft-addin-host = { git = "https://github.com/dudedagger42/craft-platform", rev = "8b2cad8f75e4c94ab6bfd4d47dc688f57a5e2aec", optional = true }
+craft-addin-host = { git = "https://github.com/dudedagger42/craft-platform", rev = "5094158ae9ed3bf3ffaf15a341bbbccc2237733b", optional = true }
 web-time = { workspace = true }
 # gif, webp, bmp, tiff: pictures attached to an agent chat message (GIF and WebP go as they are,
 # BMP and TIFF as PNG).
@@ -108,7 +108,7 @@ nix = { workspace = true }
 winreg = "0.56"
 
 [dev-dependencies]
-craft-addin = { git = "https://github.com/dudedagger42/craft-platform", rev = "8b2cad8f75e4c94ab6bfd4d47dc688f57a5e2aec" }
+craft-addin = { git = "https://github.com/dudedagger42/craft-platform", rev = "5094158ae9ed3bf3ffaf15a341bbbccc2237733b" }
 craft-plugin-wasm = { workspace = true }
 dhat = "0.3.3"
 solidcraft-io = { workspace = true }
