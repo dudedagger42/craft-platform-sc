@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use craft_addin_host::craft_channel::commands::{self, CommandSpec};
+use craft_addin_host::craft_channel::design::{self, FacePick};
 use craft_addin_host::craft_channel::frame::Limits;
 use craft_addin_host::craft_channel::message::core::{self, CapabilityVersion, Product};
 use craft_addin_host::craft_channel::message::{Class, Failure};
@@ -37,6 +38,30 @@ pub(crate) struct State {
     window: Option<String>,
     manage: bool,
     presentation: crate::ui_kit::PresentationState,
+    field: Option<Field>,
+    generation: u64,
+}
+
+/// An add-in's result coloured on a body: one value per position of the mesh it was sent.
+struct Field {
+    body: String,
+    mesh: Arc<solidcraft_engine::geom::Mesh>,
+    values: Arc<Vec<f32>>,
+    low: f64,
+    high: f64,
+    title: String,
+    unit: String,
+    generation: u64,
+}
+
+/// The meshes sent to add-ins, by body: the revision each was sent as, kept alive so a result
+/// can be matched to the exact mesh it was computed on.
+#[derive(Default)]
+struct Sent {
+    bodies: Vec<(String, u64, Arc<solidcraft_engine::geom::Mesh>)>,
+    path: Option<String>,
+    selection: Option<Vec<FacePick>>,
+    next_revision: u64,
 }
 
 struct Running {
@@ -47,6 +72,9 @@ struct Running {
     inflight: Vec<(String, Pending)>,
     seq: u64,
     stopped: Option<String>,
+    sent: Sent,
+    /// The intent that has been running longest, for Stop: (request id, since).
+    busy: Option<(u64, std::time::Instant)>,
 }
 
 #[derive(Default)]
@@ -147,6 +175,8 @@ fn host_info() -> HostInfo {
             offer(core::NAME, core::MAJOR, core::MINOR),
             offer(wire::NAME, wire::MAJOR, wire::MINOR),
             offer(commands::NAME, commands::MAJOR, commands::MINOR),
+            offer(design::DESIGN, design::MAJOR, design::MINOR),
+            offer(design::VALUES, design::MAJOR, design::MINOR),
         ],
         limits: Limits::default(),
     }
@@ -263,7 +293,17 @@ fn start(app: &mut SolveApp, id: &str, name: &str, mut sup: Supervisor) -> Resul
         app.ui_runtime.register(Box::new(RemoteModule { id: module_id, cache: cache.clone() }));
         placed.push((decl, cache));
     }
-    let mut running = Running { sup, name: name.to_owned(), modules: placed, commands, inflight: Vec::new(), seq: 0, stopped: None };
+    let mut running = Running {
+        sup,
+        name: name.to_owned(),
+        modules: placed,
+        commands,
+        inflight: Vec::new(),
+        seq: 0,
+        stopped: None,
+        sent: Sent::default(),
+        busy: None,
+    };
     for (decl, _) in &running.modules {
         if let Some(p) = running.sup.current() {
             let pending = p.request(wire::DESCRIBE, &wire::Describe { module: decl.id.clone() });
@@ -293,13 +333,122 @@ fn accept(cache: &Arc<Mutex<Cache>>, snapshot: Snapshot) {
     }
 }
 
-/// Pumps every running add-in: notifications, queued intents, finished requests.
+fn wire_body(b: &solidcraft_engine::doc::ModelBody, mesh: &solidcraft_engine::geom::Mesh, revision: u64) -> Option<design::Body> {
+    if mesh.triangles.len() > design::MAX_TRIANGLES || mesh.tri_face.len() != mesh.triangles.len() {
+        return None;
+    }
+    let names = solidcraft_engine::doc::naming::face_names(b);
+    let face_count = mesh.tri_face.iter().copied().max().map_or(0, |m| m as usize + 1).max(names.len());
+    let faces =
+        (0..face_count).map(|i| design::Face { name: names.get(i).cloned().unwrap_or_else(|| format!("face{i}")), plane_normal: None }).collect();
+    let normals = if mesh.normals.len() == mesh.positions.len() {
+        mesh.normals.iter().flat_map(|n| [n.x as f32, n.y as f32, n.z as f32]).collect()
+    } else {
+        vec![0.0; mesh.positions.len() * 3]
+    };
+    let body = design::Body {
+        name: b.name.clone(),
+        revision,
+        positions: mesh.positions.iter().flat_map(|p| [p.x, p.y, p.z]).collect(),
+        normals,
+        triangles: mesh.triangles.iter().flatten().copied().collect(),
+        tri_face: mesh.tri_face.clone(),
+        faces,
+    };
+    body.check().ok().map(|()| body)
+}
+
+/// Sends the closed bodies and the face selection, each only when it changed.
+fn sync_design(session: &solidcraft_engine::Session, running: &mut Running) {
+    let Some(process) = running.sup.current() else { return };
+    let st = crate::open_meshing::session_world(session);
+    let shown: Vec<&solidcraft_engine::doc::ModelBody> = st.bodies.iter().filter(|b| b.is_closed()).take(16).collect();
+    let meshes: Vec<_> = shown.iter().map(|b| b.mesh()).collect();
+    let same = shown.len() == running.sent.bodies.len()
+        && shown.iter().zip(&meshes).zip(&running.sent.bodies).all(|((b, m), (name, _, sent))| b.name == *name && Arc::ptr_eq(m, sent))
+        && running.sent.path == session.path;
+    if !same {
+        let mut sent = Vec::new();
+        let mut bodies = Vec::new();
+        for (b, mesh) in shown.iter().zip(meshes) {
+            let kept = running.sent.bodies.iter().find(|(name, _, m)| *name == b.name && Arc::ptr_eq(m, &mesh)).map(|(_, r, _)| *r);
+            let revision = kept.unwrap_or_else(|| {
+                running.sent.next_revision += 1;
+                running.sent.next_revision
+            });
+            if let Some(body) = wire_body(b, &mesh, revision) {
+                bodies.push(body);
+                sent.push((b.name.clone(), revision, mesh));
+            }
+        }
+        running.sent.bodies = sent;
+        running.sent.path = session.path.clone();
+        let _ = process.conn.notify(design::BODIES, &design::Bodies { path: session.path.clone(), bodies });
+    }
+    let faces: Vec<FacePick> = session
+        .selection
+        .iter()
+        .filter_map(|s| match s {
+            solidcraft_engine::Sel::Face { body, index, .. } => Some(FacePick { body: body.clone(), face: u32::try_from(*index).ok()? }),
+            _ => None,
+        })
+        .collect();
+    if running.sent.selection.as_ref() != Some(&faces) {
+        let _ = process.conn.notify(design::SELECTION, &design::Selection { faces: faces.clone() });
+        running.sent.selection = Some(faces);
+    }
+}
+
+/// What a body is coloured by, while an add-in's result for its current mesh is shown.
+pub(crate) fn field_of(app: &SolveApp, b: &solidcraft_engine::doc::ModelBody) -> Option<(Arc<solidcraft_engine::geom::Mesh>, Arc<Vec<f32>>)> {
+    let f = app.addins.field.as_ref()?;
+    (f.body == b.name && Arc::ptr_eq(&f.mesh, &b.mesh())).then(|| (f.mesh.clone(), f.values.clone()))
+}
+
+/// Changes whenever the shown result does; 0 while none is shown.
+pub(crate) fn field_generation(app: &SolveApp) -> u64 {
+    app.addins.field.as_ref().map_or(0, |f| f.generation)
+}
+
+pub(crate) fn field_mode(app: &SolveApp) -> Option<solidcraft_viewport::AnalysisMode> {
+    let f = app.addins.field.as_ref()?;
+    Some(solidcraft_viewport::AnalysisMode::Values { low: f.low, high: f.high })
+}
+
+/// Pumps every running add-in: design changes out, notifications in, queued intents, finished
+/// requests.
 pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
     let mut messages = Vec::new();
+    let mut field: Option<Option<Field>> = None;
     for running in app.addins.running.values_mut() {
+        if running.stopped.is_none() {
+            sync_design(&app.session, running);
+        }
         let Some(process) = running.sup.current() else { continue };
         while let Ok(incoming) = process.incoming.try_recv() {
             match incoming {
+                Incoming::Notify { method, params } if method == design::SHOW => {
+                    let Ok(show) = serde_json::from_value::<design::Show>(params) else { continue };
+                    let mesh = running.sent.bodies.iter().find(|(n, r, _)| *n == show.body && *r == show.revision).map(|(_, _, m)| m.clone());
+                    if let Some(mesh) = mesh.filter(|m| m.positions.len() == show.values.len())
+                        && show.low.is_finite()
+                        && show.high.is_finite()
+                        && show.low < show.high
+                    {
+                        app.addins.generation += 1;
+                        field = Some(Some(Field {
+                            body: show.body,
+                            mesh,
+                            values: Arc::new(show.values.iter().map(|v| v.unwrap_or(f32::NAN)).collect()),
+                            low: show.low,
+                            high: show.high,
+                            title: show.title,
+                            unit: show.unit,
+                            generation: app.addins.generation,
+                        }));
+                    }
+                }
+                Incoming::Notify { method, .. } if method == design::CLEAR => field = Some(None),
                 Incoming::Notify { method, params } if method == wire::SNAPSHOT => {
                     if let Ok(s) = serde_json::from_value::<Snapshot>(params)
                         && let Some((_, cache)) = running.modules.iter().find(|(d, _)| d.id == s.module)
@@ -329,7 +478,11 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
                     act: serde_json::to_value(&intent.act).unwrap_or(Value::Null),
                     phase: serde_json::to_value(intent.phase).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
                 };
-                running.inflight.push((decl.id.clone(), process.request(wire::INTENT, &wire_intent)));
+                let pending = process.request(wire::INTENT, &wire_intent);
+                if running.busy.is_none() {
+                    running.busy = Some((pending.id, std::time::Instant::now()));
+                }
+                running.inflight.push((decl.id.clone(), pending));
             }
         }
         let mut still = Vec::new();
@@ -353,9 +506,15 @@ pub(crate) fn tick(app: &mut SolveApp, ctx: &egui::Context) {
             }
         }
         running.inflight = still;
+        if running.busy.is_some_and(|(id, _)| !running.inflight.iter().any(|(_, p)| p.id == id)) {
+            running.busy = None;
+        }
         if !running.inflight.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
+    }
+    if let Some(field) = field {
+        app.addins.field = field;
     }
     for (text, error) in messages {
         app.set_status(text, error);
@@ -378,9 +537,12 @@ fn show_panel(app: &mut SolveApp, ctx: &egui::Context) {
     let title = running.name.clone();
     let stopped = running.stopped.clone();
     let module_ids: Vec<String> = running.modules.iter().map(|(d, _)| d.id.clone()).collect();
+    let busy = running.busy;
     let pid = app.addins.running.get_mut(&id).and_then(|r| r.sup.current().map(|p| p.id()));
     let mut visible = true;
     let mut restart = false;
+    let mut stop = false;
+    let legend = app.addins.field.as_ref().map(|f| (format!("{} on {}", f.title, f.body), f.unit.clone(), f.low, f.high));
     let mut presentation = std::mem::take(&mut app.addins.presentation);
     let sink = app.ui_runtime.post();
     let mut presented: Vec<Arc<Described>> = Vec::new();
@@ -397,17 +559,28 @@ fn show_panel(app: &mut SolveApp, ctx: &egui::Context) {
                     restart = ui.button("Restart add-in").clicked();
                 }
                 (None, Some(pid)) => {
-                    ui.weak(format!("Running as process {pid}"));
+                    ui.horizontal(|ui| {
+                        ui.weak(format!("Running as process {pid}"));
+                        if busy.is_some_and(|(_, since)| since.elapsed() > Duration::from_millis(400)) {
+                            ctx.request_repaint_after(Duration::from_millis(100));
+                            stop = ui.button("Stop").clicked();
+                        }
+                    });
                 }
                 (None, None) => {}
             }
-            ui.separator();
-            for module in &module_ids {
-                if let Some(described) = app.ui_runtime.placement(app, module, None) {
-                    crate::ui_kit::present::present(ui, &described, &mut presentation, &sink);
-                    presented.push(described);
-                }
+            if let Some((title, unit, low, high)) = &legend {
+                legend_bar(ui, title, unit, *low, *high);
             }
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink([false, true]).max_height(ctx.content_rect().height() * 0.7).show(ui, |ui| {
+                for module in &module_ids {
+                    if let Some(described) = app.ui_runtime.placement(app, module, None) {
+                        crate::ui_kit::present::present(ui, &described, &mut presentation, &sink);
+                        presented.push(described);
+                    }
+                }
+            });
         });
     app.addins.presentation = presentation;
     if !presented.is_empty() {
@@ -419,6 +592,12 @@ fn show_panel(app: &mut SolveApp, ctx: &egui::Context) {
             }
         }
         app.ui_runtime = rt;
+    }
+    if stop
+        && let Some((request, _)) = busy
+        && let Some(p) = app.addins.running.get_mut(&id).and_then(|r| r.sup.current())
+    {
+        p.conn.cancel(request);
     }
     if restart {
         app.addins.running.remove(&id);
@@ -507,6 +686,41 @@ fn show_manage(app: &mut SolveApp, ctx: &egui::Context) {
     }
     if !visible {
         app.addins.manage = false;
+    }
+}
+
+/// The colour ramp of an add-in result, low to high, as the viewport draws it (the
+/// curvature colours' ramp: flat's colour at `low`, tight's at `high`).
+fn legend_bar(ui: &mut egui::Ui, title: &str, unit: &str, low: f64, high: f64) {
+    let ramp = solidcraft_theme::Tokens::get().analysis.curvature;
+    let col = |c: [f32; 3]| egui::Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
+    ui.add_space(4.0);
+    ui.strong(title);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(260.0), 12.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let steps = 32;
+    for i in 0..steps {
+        let t = i as f32 / (steps - 1) as f32;
+        let (a, b, u) = if t < 0.5 { (ramp[0], ramp[1], t * 2.0) } else { (ramp[1], ramp[2], t * 2.0 - 1.0) };
+        let c = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+        let x0 = rect.left() + rect.width() * i as f32 / steps as f32;
+        let x1 = rect.left() + rect.width() * (i + 1) as f32 / steps as f32;
+        painter.rect_filled(egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0.0, col(c));
+    }
+    ui.horizontal(|ui| {
+        ui.weak(format!("{} {unit}", short(low)));
+        ui.add_space((rect.width() - 120.0).max(8.0));
+        ui.weak(format!("{} {unit}", short(high)));
+    });
+}
+
+fn short(v: f64) -> String {
+    match v.abs() {
+        a if a == 0.0 => "0".into(),
+        a if a >= 1000.0 => format!("{v:.0}"),
+        a if a >= 10.0 => format!("{v:.1}"),
+        a if a >= 0.1 => format!("{v:.2}"),
+        _ => format!("{v:.3e}"),
     }
 }
 

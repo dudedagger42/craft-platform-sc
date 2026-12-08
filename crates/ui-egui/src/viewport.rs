@@ -1440,6 +1440,8 @@ fn base_scene_key_with_names(
     if thickness {
         app.session.thickness_generation().hash(&mut h);
     }
+    #[cfg(feature = "addins")]
+    crate::addins::field_generation(app).hash(&mut h);
     // So are the faces Isocurve Analysis shows (their curves follow the bodies, hashed above).
     for pick in &app.session.isocurves {
         pick.body.hash(&mut h);
@@ -2204,10 +2206,10 @@ fn shown_mesh(
     b: &solidcraft_engine::doc::ModelBody,
     active_bodies: &Option<ActiveBodyNames>,
 ) -> std::sync::Arc<solidcraft_engine::geom::Mesh> {
-    // A body a Thickness analysis colours is drawn from the mesh it measured ([`thickness_of`]):
-    // its face fills and outlines follow the same triangles.
-    if let Some(map) = thickness_of(app, b) {
-        return map.mesh.clone();
+    // A body a Thickness analysis (or an add-in's result) colours is drawn from the mesh it
+    // measured ([`shaded_values`]): its face fills and outlines follow the same triangles.
+    if let Some((mesh, _)) = shaded_values(app, b) {
+        return mesh;
     }
     if let Some((_, mesh)) = refined(app, b) {
         // Refined: faces drawn from the refined plan on the GPU or built from its mesh here.
@@ -2231,9 +2233,9 @@ fn drawn_mesh(app: &SolveApp, b: &solidcraft_engine::doc::ModelBody) -> std::syn
     if crate::render_workspace::active(app) {
         return b.mesh();
     }
-    // A body a Thickness analysis colours: the mesh it measured, which the model draws.
-    if let Some(map) = thickness_of(app, b) {
-        return map.mesh.clone();
+    // A body a Thickness analysis (or an add-in's result) colours: the mesh it measured.
+    if let Some((mesh, _)) = shaded_values(app, b) {
+        return mesh;
     }
     if let Some((_, mesh)) = refined(app, b) {
         return mesh;
@@ -2263,6 +2265,22 @@ fn thickness_of(app: &SolveApp, b: &solidcraft_engine::doc::ModelBody) -> Option
     // Measured beside the window ([`crate::thickness_job`]): only what is done is shown.
     // A body stopped before any point of it was measured draws as it is (from its plan).
     app.session.thickness_map(b).filter(|m| m.skipped.is_none() && m.values.iter().any(|v| v.is_finite()))
+}
+
+/// The mesh and the value at each of its positions a body is coloured by: a Thickness
+/// analysis's, else an add-in's result (feature `addins`).
+fn shaded_values(
+    app: &SolveApp,
+    b: &solidcraft_engine::doc::ModelBody,
+) -> Option<(std::sync::Arc<solidcraft_engine::geom::Mesh>, std::sync::Arc<Vec<f32>>)> {
+    if let Some(map) = thickness_of(app, b) {
+        return Some((map.mesh.clone(), map.values.clone()));
+    }
+    #[cfg(feature = "addins")]
+    if let Some(field) = crate::addins::field_of(app, b) {
+        return Some(field);
+    }
+    None
 }
 
 /// The move a Move dialog's earlier types made to body `name`, if it is one they moved
@@ -4329,7 +4347,7 @@ fn body_scene(
         // A Thickness analysis colours the faces by a value at each position of the mesh it
         // measured: the body is drawn from that mesh's triangles, not from a plan or an instance,
         // which carry no values.
-        let thickness = if wire { None } else { thickness_of(app, b) };
+        let thickness = if wire { None } else { shaded_values(app, b) };
         // The plan is built only for a body with a class.
         let planned = class.filter(|_| !wire && thickness.is_none()).and_then(|class| Some((drawn_plan(app, b, true)?, class)));
         let on_gpu = planned.is_some();
@@ -4438,7 +4456,7 @@ fn body_scene(
                 no_edges,
                 thin,
                 running_on,
-                values: thickness.map(|m| m.values.clone()),
+                values: thickness.map(|(_, values)| values),
                 triangle_edge,
             },
         };
@@ -7995,6 +8013,12 @@ fn bounds_of(app: &SolveApp, items: impl Iterator<Item = Sel>) -> Option<solidcr
 /// The section as the shader's clip plane (normal, d), zero when there is none.
 /// The surface analysis for the shader (see `gpu::Frame::analysis`).
 fn analysis_uniform(app: &SolveApp) -> [f32; 8] {
+    #[cfg(feature = "addins")]
+    if app.session.analysis.is_none()
+        && let Some(mode) = crate::addins::field_mode(app)
+    {
+        return solidcraft_viewport_gpu::view::analysis_uniform(Some(mode), None);
+    }
     solidcraft_viewport_gpu::view::analysis_uniform(app.session.analysis_mode(), crate::access::map(app).as_ref())
 }
 
@@ -9092,6 +9116,8 @@ fn highlight_geometry_key_with(app: &SolveApp, model_key: u64, selected: &[Sel])
     // A surface analysis colours the faces itself: a whole hovered body is then drawn again,
     // not lit in the model's draw (`hovered_in_model`).
     app.session.analysis.is_some().hash(&mut h);
+    #[cfg(feature = "addins")]
+    crate::addins::field_generation(app).hash(&mut h);
     crate::render_workspace::assign::preview_key(app).hash(&mut h);
     crate::selection_mode::picks(app).hash(&mut h);
     crate::render_workspace::active(app).hash(&mut h);
@@ -9547,11 +9573,20 @@ struct WholeBody {
 /// would need a placement of its own), nor in Wireframe (no faces drawn), under a surface
 /// analysis (which colours faces itself), for a live preview standing in for it, or for a body
 /// with face colours of its own.
+fn addin_field_shown(_app: &SolveApp) -> bool {
+    #[cfg(feature = "addins")]
+    if crate::addins::field_generation(_app) != 0 {
+        return true;
+    }
+    false
+}
+
 fn hovered_in_model(app: &SolveApp, b: &solidcraft_engine::doc::ModelBody, lit: WholeBody) -> bool {
     !lit.selected
         && lit.alone
         && app.ui.visual_style != 2
         && app.session.analysis.is_none()
+        && !addin_field_shown(app)
         && !crate::render_workspace::active(app)
         && !app.preview.effective_replaced().contains(&b.name)
         && app.session.doc.face_colors(b).is_empty()
