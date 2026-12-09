@@ -416,6 +416,8 @@ pub struct PluginCardContent<'a> {
     pub name: &'a str,
     pub version: &'a str,
     pub description: &'a str,
+    /// The item's own picture on the tile (an add-in's app icon); `None` draws the plug.
+    pub icon: Option<crate::Icon<'a>>,
 }
 
 /// Installed add-on row: 12 pt padding, 36 pt mark and centred, unframed folder action.
@@ -428,7 +430,7 @@ pub fn settings_plugin_card(
     enabled: &mut bool,
     labels: &PluginCardLabels<'_>,
 ) -> egui::InnerResponse<(Response, Response)> {
-    let card = settings_plugin_card_with_actions(ui, PluginCardContent { key, name, version, description }, enabled, labels, |_| ());
+    let card = settings_plugin_card_with_actions(ui, PluginCardContent { key, name, version, description, icon: None }, enabled, labels, |_| ());
     let (folder, check, _) = card.inner.0;
     egui::InnerResponse { inner: (folder, check), response: card.response }
 }
@@ -442,7 +444,7 @@ pub fn settings_plugin_card_with_actions<R>(
     labels: &PluginCardLabels<'_>,
     host_actions: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<((Response, Response, Option<Response>), R)> {
-    let PluginCardContent { key, name, version, description } = content;
+    let PluginCardContent { key, name, version, description, icon } = content;
     let t = Tokens::get();
     let container = super::Container::new(ui.ctx(), super::Surface::Navigation);
     let frame = container
@@ -482,7 +484,10 @@ pub fn settings_plugin_card_with_actions<R>(
         let header_center = rect.top() + content_height / 2.0;
         let tile = Rect::from_center_size(pos2(rect.left() + tile_side / 2.0, header_center), vec2(tile_side, tile_side));
         ui.painter().rect_filled(tile, t.radius_lg, t.selected_bg);
-        crate::icons::paint_ink(ui.painter(), tile.shrink(t.space_8), "settings_plug", t.form_primary);
+        match icon {
+            Some(icon) => icon.paint_plain(ui.painter(), tile.shrink(t.space_4), 1.0),
+            None => crate::icons::paint_ink(ui.painter(), tile.shrink(t.space_8), "settings_plug", t.form_primary),
+        }
         solidcraft_ui_registry::publish_rect(&format!("prefs:plugin:{key}:icon"), tile);
         let at = pos2(tile.right() + t.space_12, header_center - text_height / 2.0);
         let title_rect = Rect::from_min_size(at, title.size());

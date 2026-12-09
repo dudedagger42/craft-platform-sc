@@ -8,6 +8,7 @@ use craft_addin_host::{Discovered, Status};
 use serde::{Deserialize, Serialize};
 
 use crate::SolveApp;
+use crate::ui_kit::BackingTooltipExt as _;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,7 +120,10 @@ fn version(d: &Discovered) -> &str {
     d.manifest.as_ref().map_or("", |m| m.version.as_str())
 }
 
-/// The Preferences page.
+/// The Preferences page, laid out as the Plugins page is: heading, actions, search, then a card
+/// per add-in from the same settings kit (its icon, name, version and description, the Enabled
+/// switch, Show in folder and Update), with the add-in's own choices inside the card; the
+/// options for all add-ins and the folder follow the list.
 pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
     super::ensure_scanned(app);
     let mut changed = false;
@@ -128,105 +132,75 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
         let t = solidcraft_theme::Tokens::get();
         let labels = t.space_24 * 6.0 + t.space_6;
         crate::ui_kit::settings_heading(ui, tr!("prefs.addins"), tr!("addins.page_intro"));
-        crate::ui_kit::settings_section(ui, "addins.general", tr!("addins.all"), |ui| {
-            let s = &mut app.addins.settings;
-            changed |= crate::ui_kit::checkbox(ui, tr!("addins.show_add_more"), &mut s.show_add_more).changed();
-            changed |= crate::ui_kit::checkbox(ui, tr!("addins.prewarm"), &mut s.prewarm).changed();
-            crate::ui_kit::settings_form(ui, labels, |ui| {
-                crate::ui_kit::settings_row_help(ui, tr!("addins.idle"), tr!("addins.idle_help"), |ui| {
-                    let options = [tr!("addins.idle_1"), tr!("addins.idle_5"), tr!("addins.idle_15"), tr!("addins.idle_60")];
-                    let values = [1, 5, 15, 60];
-                    let mut index = values.iter().position(|v| *v == app.addins.settings.idle_minutes).unwrap_or(1);
-                    let r = crate::ui_kit::dropdown(ui, "addins.idle", &mut index, &options);
-                    if values[index] != app.addins.settings.idle_minutes {
-                        app.addins.settings.idle_minutes = values[index];
-                        changed = true;
-                    }
-                    r
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                crate::ui_kit::settings_inline_note(ui, tr!("addins.installed_in"));
-                for root in &app.addins.roots {
-                    ui.monospace(root.display().to_string());
-                }
-            });
-            if crate::ui_kit::button(ui, tr!("addins.check_updates"), crate::ui_kit::Button::Normal).clicked() {
+        ui.horizontal_wrapped(|ui| {
+            let check = crate::ui_kit::icon_label_button(ui, tr!("addins.check_updates"), "reload", true, false);
+            crate::scenario::publish_target("prefs:addins:check", check.rect);
+            if check.clicked() {
                 act = Some(Act::Rescan);
             }
-            if let Some(timing) = app.addins.timings.last() {
-                crate::ui_kit::settings_inline_note(ui, &tr!("addins.last_open", timing = timing));
+        });
+        if let Some(note) = &app.addins.page_note {
+            crate::ui_kit::text(ui, note, crate::ui_kit::Text::Hint("addins_note"));
+        }
+        ui.add_space(t.space_8);
+        let searching = crate::ui_kit::settings_search::querying(ui);
+        if !searching {
+            crate::ui_kit::search_field(ui, ui.scope_id().with("addins_search"), &mut app.addins.query, tr!("addins.search"));
+            ui.add_space(t.space_8);
+        }
+        let query = app.addins.query.trim().to_lowercase();
+        let ids: Vec<String> = super::installed(app).iter().filter_map(|d| d.manifest.as_ref().map(|m| m.id.clone())).collect();
+        crate::ui_kit::settings_list_section(ui, "addins_installed", tr!("addins.installed"), Some(&ids.len().to_string()), |ui| {
+            if ids.is_empty() {
+                crate::ui_kit::text(ui, tr!("addins.none_installed"), crate::ui_kit::Text::Hint("addins_empty"));
+            }
+            ui.spacing_mut().item_spacing.y = t.space_8;
+            for id in &ids {
+                let Some(d) = super::installed(app).into_iter().find(|d| d.manifest.as_ref().is_some_and(|m| &m.id == id)).cloned() else { continue };
+                let Some(m) = d.manifest.clone() else { continue };
+                let texts = [m.name.as_str(), m.id.as_str(), m.description.as_str(), m.version.as_str()];
+                if !query.is_empty() && !texts.iter().any(|text| text.to_lowercase().contains(&query)) {
+                    continue;
+                }
+                if searching && !crate::ui_kit::settings_search::shows_all(ui) && !crate::ui_kit::settings_search::texts_hit(ui, &texts) {
+                    continue;
+                }
+                let (card_changed, card_act) = card(app, ui, &d, &m, labels);
+                changed |= card_changed;
+                act = act.take().or(card_act);
             }
         });
-        let ids: Vec<String> = super::installed(app).iter().filter_map(|d| d.manifest.as_ref().map(|m| m.id.clone())).collect();
-        for id in ids {
-            let Some(d) = super::installed(app).into_iter().find(|d| d.manifest.as_ref().is_some_and(|m| m.id == id)).cloned() else { continue };
-            let Some(m) = d.manifest.clone() else { continue };
-            let update = app
-                .addins
-                .found
-                .iter()
-                .filter(|o| o.dir != d.dir && o.manifest.as_ref().is_some_and(|om| om.id == id) && newer(version(o), &m.version))
-                .max_by(|a, b| if newer(version(a), version(b)) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less })
-                .cloned();
-            let running = app.addins.running.get(&id).is_some_and(|r| r.stopped.is_none());
-            let starting = app.addins.starting.contains_key(&id);
-            crate::ui_kit::settings_section(ui, &format!("addins.{id}"), &m.name, |ui| {
-                let mut per = app.addins.settings.of(&id);
-                let before = per.clone();
-                let state = match (&d.status, running, starting) {
-                    (Status::Blocked(f), _, _) => tr!("addins.not_available_here", reason = f.message()),
-                    (_, true, _) => tr!("addins.state.running").to_owned(),
-                    (_, _, true) => tr!("addins.state.starting").to_owned(),
-                    _ => tr!("addins.state.not_running").to_owned(),
-                };
-                crate::ui_kit::settings_inline_note(ui, &tr!("addins.version_state", version = &m.version, state = &state));
-                if !m.description.is_empty() {
-                    crate::ui_kit::settings_inline_note(ui, &m.description);
-                }
-                match &update {
-                    Some(u) => {
-                        ui.horizontal(|ui| {
-                            crate::ui_kit::settings_inline_note(ui, &tr!("addins.update_available", version = version(u)));
-                            if crate::ui_kit::button(ui, tr!("addins.update_now"), crate::ui_kit::Button::Normal).clicked() {
-                                act = Some(Act::Update(id.clone(), u.dir.clone()));
-                            }
-                        });
-                    }
-                    None => crate::ui_kit::settings_inline_note(ui, tr!("addins.up_to_date")),
-                }
-                crate::ui_kit::checkbox(ui, tr!("addins.enabled"), &mut per.enabled);
-                crate::ui_kit::checkbox(ui, tr!("addins.in_menu"), &mut per.in_dropdown);
-                crate::ui_kit::settings_form(ui, labels, |ui| {
-                    crate::ui_kit::settings_row_help(ui, tr!("addins.run"), tr!("addins.run_help"), |ui| {
-                        let options: Vec<&str> = Policy::ALL.iter().map(|p| p.label()).collect();
-                        let mut index = Policy::ALL.iter().position(|p| *p == per.policy).unwrap_or(0);
-                        let r = crate::ui_kit::dropdown(ui, &format!("addins.{id}.policy"), &mut index, &options);
-                        per.policy = Policy::ALL[index];
-                        r
-                    });
-                });
-                ui.horizontal(|ui| {
-                    if running && crate::ui_kit::button(ui, tr!("addins.stop_now"), crate::ui_kit::Button::Normal).clicked() {
-                        act = Some(Act::Stop(id.clone()));
-                    }
-                    if !m.standalone.is_empty() && crate::ui_kit::button(ui, tr!("addins.standalone"), crate::ui_kit::Button::Normal).clicked() {
-                        act = Some(Act::Standalone(m.standalone.clone()));
-                    }
-                    let confirming = app.addins.confirm_uninstall.as_deref() == Some(id.as_str());
-                    let label = if confirming { tr!("addins.uninstall_confirm") } else { tr!("addins.uninstall") };
-                    if crate::ui_kit::button(ui, label, crate::ui_kit::Button::Normal).clicked() {
-                        act = Some(if confirming { Act::Uninstall(id.clone(), d.dir.clone()) } else { Act::Confirm(id.clone()) });
-                    }
-                });
-                if per != before {
-                    app.addins.settings.addins.insert(id.clone(), per);
+        ui.add_space(t.space_8);
+        let s = &mut app.addins.settings;
+        changed |= crate::ui_kit::checkbox(ui, tr!("addins.show_add_more"), &mut s.show_add_more).changed();
+        changed |= crate::ui_kit::checkbox(ui, tr!("addins.prewarm"), &mut s.prewarm).changed();
+        crate::ui_kit::settings_form(ui, labels, |ui| {
+            crate::ui_kit::settings_row_help(ui, tr!("addins.idle"), tr!("addins.idle_help"), |ui| {
+                let options = [tr!("addins.idle_1"), tr!("addins.idle_5"), tr!("addins.idle_15"), tr!("addins.idle_60")];
+                let values = [1, 5, 15, 60];
+                let mut index = values.iter().position(|v| *v == app.addins.settings.idle_minutes).unwrap_or(1);
+                let r = crate::ui_kit::dropdown(ui, "addins.idle", &mut index, &options);
+                if values[index] != app.addins.settings.idle_minutes {
+                    app.addins.settings.idle_minutes = values[index];
                     changed = true;
                 }
+                r
             });
+        });
+        if let Some(timing) = app.addins.timings.last() {
+            crate::ui_kit::text(ui, &tr!("addins.last_open", timing = timing), crate::ui_kit::Text::Hint("addins_timing"));
         }
-        if let Some(note) = &app.addins.page_note {
-            crate::ui_kit::settings_inline_note(ui, note);
+        ui.add_space(t.space_8);
+        if !searching && let Some(root) = app.addins.roots.first().cloned() {
+            let all: Vec<String> = app.addins.roots.iter().map(|r| r.display().to_string()).collect();
+            let button = crate::ui_kit::icon_label_button(ui, tr!("addins.show_folder"), "folder", true, false)
+                .backing_on_hover_text(tr!("addins.installed_in_list", list = &all.join("; ")));
+            crate::scenario::publish_target("prefs:addins:folder", button.rect);
+            if button.clicked()
+                && let Some(show) = &app.services.show_in_folder
+            {
+                show(&root.join("addin.json").display().to_string());
+            }
         }
     });
     if changed {
@@ -246,6 +220,11 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
         }
         Some(Act::Stop(id)) => super::stop(app, &id),
         Some(Act::Standalone(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+        Some(Act::Folder(dir)) => {
+            if let Some(show) = &app.services.show_in_folder {
+                show(&dir.join(craft_addin_host::discovery::MANIFEST).display().to_string());
+            }
+        }
         Some(Act::Confirm(id)) => app.addins.confirm_uninstall = Some(id),
         Some(Act::Uninstall(id, dir)) => {
             app.addins.confirm_uninstall = None;
@@ -260,11 +239,132 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
     }
 }
 
+/// What the add-in is doing, as the card's status chip.
+fn state(app: &SolveApp, d: &Discovered, id: &str) -> (String, crate::ui_kit::SettingsBadgeTone) {
+    use crate::ui_kit::SettingsBadgeTone as Tone;
+    match &d.status {
+        Status::Blocked(_) => (tr!("addins.state.not_available").to_owned(), Tone::Warning),
+        _ if app.addins.running.get(id).is_some_and(|r| r.stopped.is_none()) => (tr!("addins.state.running").to_owned(), Tone::Success),
+        _ if app.addins.starting.contains_key(id) => (tr!("addins.state.starting").to_owned(), Tone::Accent),
+        _ => (tr!("addins.state.not_running").to_owned(), Tone::Neutral),
+    }
+}
+
+/// One add-in's card: the Plugins page's card with the add-in's icon, and inside it its status,
+/// where it shows, when it runs and its actions.
+fn card(app: &mut SolveApp, ui: &mut egui::Ui, d: &Discovered, m: &craft_addin_host::Manifest, labels: f32) -> (bool, Option<Act>) {
+    use crate::ui_kit;
+    let id = m.id.clone();
+    let update = app
+        .addins
+        .found
+        .iter()
+        .filter(|o| o.dir != d.dir && o.manifest.as_ref().is_some_and(|om| om.id == id) && newer(version(o), &m.version))
+        .max_by(|a, b| if newer(version(a), version(b)) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less })
+        .cloned();
+    let running = app.addins.running.get(&id).is_some_and(|r| r.stopped.is_none());
+    let (status, tone) = state(app, d, &id);
+    let reason = match &d.status {
+        Status::Blocked(f) => Some(f.message().to_owned()),
+        Status::Available(_) => None,
+    };
+    let logo = super::logo(app, &id);
+    let confirming = app.addins.confirm_uninstall.as_deref() == Some(id.as_str());
+    let mut per = app.addins.settings.of(&id);
+    let before = per.clone();
+    let mut on = per.enabled;
+    let update_label = update.as_ref().map(|u| tr!("addins.update_to", version = version(u)));
+    let card_labels = ui_kit::PluginCardLabels {
+        show_in_folder: solidcraft_ui_text::tr_label("Show in folder"),
+        enabled: tr!("addins.enabled"),
+        update: update_label.as_deref(),
+    };
+    let mut act = None;
+    let card = ui
+        .push_id(("addin", &id), |ui| {
+            ui_kit::settings_plugin_card_with_actions(
+                ui,
+                ui_kit::PluginCardContent {
+                    key: &id,
+                    name: &m.name,
+                    version: &m.version,
+                    description: &m.description,
+                    icon: logo.map(ui_kit::Icon::Texture),
+                },
+                &mut on,
+                &card_labels,
+                |ui| {
+                    let t = solidcraft_theme::Tokens::get();
+                    ui.add_space(t.space_8);
+                    ui.horizontal_wrapped(|ui| {
+                        let chip = ui_kit::settings_state_badge(ui, &status, tone);
+                        crate::scenario::publish_rect(&format!("prefs:addin:{id}:state"), chip.rect);
+                        if let Some(reason) = &reason {
+                            ui.label(egui::RichText::new(reason).size(t.font_small).color(t.text_dim));
+                        }
+                    });
+                    ui_kit::checkbox(ui, tr!("addins.in_menu"), &mut per.in_dropdown);
+                    ui_kit::settings_form(ui, labels, |ui| {
+                        ui_kit::settings_row_help(ui, tr!("addins.run"), tr!("addins.run_help"), |ui| {
+                            let options: Vec<&str> = Policy::ALL.iter().map(|p| p.label()).collect();
+                            let mut index = Policy::ALL.iter().position(|p| *p == per.policy).unwrap_or(0);
+                            let r = ui_kit::dropdown(ui, &format!("addins.{id}.policy"), &mut index, &options);
+                            per.policy = Policy::ALL[index];
+                            r
+                        });
+                    });
+                    ui.add_space(t.space_8);
+                    ui.horizontal_wrapped(|ui| {
+                        let stop = ui_kit::icon_label_button(ui, tr!("addins.stop_now"), "stop", running, false);
+                        crate::scenario::publish_target(&format!("prefs:addin:{id}:stop"), stop.rect);
+                        if stop.clicked() {
+                            act = Some(Act::Stop(id.clone()));
+                        }
+                        if !m.standalone.is_empty() {
+                            let app_button = ui_kit::icon_label_button(ui, tr!("addins.standalone"), "window_other", true, false);
+                            crate::scenario::publish_target(&format!("prefs:addin:{id}:standalone"), app_button.rect);
+                            if app_button.clicked() {
+                                act = Some(Act::Standalone(m.standalone.clone()));
+                            }
+                        }
+                        let label = if confirming { tr!("addins.uninstall_confirm") } else { tr!("addins.uninstall") };
+                        let remove = ui_kit::icon_label_button(ui, label, "delete", true, confirming);
+                        crate::scenario::publish_target(&format!("prefs:addin:{id}:uninstall"), remove.rect);
+                        if remove.clicked() {
+                            act = Some(if confirming { Act::Uninstall(id.clone(), d.dir.clone()) } else { Act::Confirm(id.clone()) });
+                        }
+                    });
+                },
+            )
+        })
+        .inner;
+    let ((folder, check, update_button), ()) = card.inner;
+    crate::scenario::publish_rect(&format!("prefs:addin:{id}:card"), card.response.rect);
+    crate::scenario::publish_target(&format!("prefs:addin:{id}"), check.rect);
+    crate::scenario::publish_target(&format!("prefs:addin:{id}:folder"), folder.rect);
+    if folder.clicked() {
+        act = Some(Act::Folder(d.dir.clone()));
+    }
+    if let (Some(button), Some(u)) = (update_button, &update) {
+        crate::scenario::publish_target(&format!("prefs:addin:{id}:update"), button.rect);
+        if button.clicked() {
+            act = Some(Act::Update(id.clone(), u.dir.clone()));
+        }
+    }
+    per.enabled = on;
+    let changed = per != before;
+    if changed {
+        app.addins.settings.addins.insert(id, per);
+    }
+    (changed, act)
+}
+
 enum Act {
     Rescan,
     Update(String, PathBuf),
     Stop(String),
     Standalone(String),
+    Folder(PathBuf),
     Confirm(String),
     Uninstall(String, PathBuf),
 }

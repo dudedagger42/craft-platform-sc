@@ -60,6 +60,70 @@ pub(crate) struct State {
     timings: Vec<String>,
     confirm_uninstall: Option<String>,
     page_note: Option<String>,
+    /// The Add-ins page's search box.
+    query: String,
+    /// Each add-in's own icon (`icon` in its manifest), by id: decoded when the folders are
+    /// scanned, uploaded on the next frame.
+    logos: BTreeMap<String, Logo>,
+}
+
+/// An add-in's icon: the picture read from its folder, and its texture once uploaded.
+struct Logo {
+    image: Option<egui::ColorImage>,
+    texture: Option<egui::TextureHandle>,
+}
+
+/// The side an add-in icon is scaled to: sharp in the workspace menu's tile and on the
+/// workspace button at 2x.
+const LOGO_SIDE: u32 = 128;
+
+/// The add-in's icon file as an image `LOGO_SIDE` square, or why not.
+fn read_logo(path: &std::path::Path) -> Result<egui::ColorImage, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut decoder = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(64 << 20);
+    decoder.limits(limits);
+    let picture = decoder.decode().map_err(|e| e.to_string())?;
+    if picture.width() < 32 || picture.width() != picture.height() {
+        return Err(format!("{} x {}: not a square of at least 32 px", picture.width(), picture.height()));
+    }
+    let rgba = picture.resize_exact(LOGO_SIDE, LOGO_SIDE, image::imageops::FilterType::Lanczos3).to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied([LOGO_SIDE as usize; 2], rgba.as_raw()))
+}
+
+fn read_logos(found: &[Discovered]) -> BTreeMap<String, Logo> {
+    let mut logos = BTreeMap::new();
+    for d in found {
+        let (Some(id), Some(path)) = (id_of(d), d.icon()) else { continue };
+        match read_logo(&path) {
+            Ok(image) => {
+                logos.insert(id.to_owned(), Logo { image: Some(image), texture: None });
+            }
+            Err(e) => log::warn!("add-in {id}: icon {}: {e}", path.display()),
+        }
+    }
+    logos
+}
+
+/// The add-in's own icon once uploaded; hosts draw the generic plug until then.
+pub(crate) fn logo(app: &SolveApp, id: &str) -> Option<egui::TextureId> {
+    app.addins.logos.get(id).and_then(|l| l.texture.as_ref()).map(egui::TextureHandle::id)
+}
+
+/// The picture an add-in is shown with: its own icon, else the generic plug.
+pub(crate) fn icon_of(app: &SolveApp, id: &str) -> crate::ui_kit::ItemIcon {
+    logo(app, id).map_or_else(|| crate::plugin_images::GENERIC.into(), crate::ui_kit::ItemIcon::texture)
+}
+
+fn upload_logos(app: &mut SolveApp, ctx: &egui::Context) {
+    for (id, logo) in &mut app.addins.logos {
+        if let Some(image) = logo.image.take() {
+            logo.texture = Some(ctx.load_texture(format!("addin-icon-{id}"), image, egui::TextureOptions::LINEAR));
+        }
+    }
 }
 
 /// How long opening a workspace took, for the trial's report and the Add-ins page.
@@ -276,6 +340,7 @@ fn roots() -> Vec<PathBuf> {
 fn rescan(state: &mut State) {
     state.roots = roots();
     state.found = discover(&state.roots, &HostInfo::platform_here(), &host_info().offers);
+    state.logos = read_logos(&state.found);
     if !state.scanned {
         state.settings_path = settings::path(&state.roots);
         state.settings = settings::load(state.settings_path.as_deref());
@@ -337,7 +402,9 @@ fn ready(app: &SolveApp, id: &str) -> bool {
     app.addins.running.get(id).is_some_and(|r| r.stopped.is_none())
 }
 
-/// The add-ins' workspaces for the workspace menu, then "Add more...".
+/// The add-ins' workspaces for the workspace menu, then "Add more...". Every row is a large row
+/// like Design's, Drawing's and Render's: the add-in's icon on a tile, its name, a line saying
+/// what it is (or why it cannot open here) and its ribbon tabs, so all rows are one height.
 pub(crate) fn switcher_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     let mut items = Vec::new();
     for d in installed(app) {
@@ -349,27 +416,49 @@ pub(crate) fn switcher_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
         let declared = workspace::declaration(app, id, None);
         let name = declared.as_ref().map_or_else(|| name_of(d), |w| w.name.clone());
         let ws = declared.as_ref().map(|w| w.id.clone()).unwrap_or_default();
-        let mut item = crate::context_menu::act("ui.addins.open", &name, "prefs_plugins").with(json!({ "addin": id, "workspace": ws }));
-        if app.addins.active.as_ref().is_some_and(|a| a.addin == id) {
+        let mut item = crate::context_menu::act("ui.addins.open", &name, "").with(json!({ "addin": id, "workspace": ws }));
+        item.icon = icon_of(app, id);
+        let current = app.addins.active.as_ref().is_some_and(|a| a.addin == id);
+        if current {
             item = item.key("current");
         }
-        match &d.status {
-            Status::Blocked(f) => {
-                item = item.on(false);
-                item.tip = Some(f.message().to_owned());
-            }
-            Status::Available(_) if declared.is_none() => {
-                item = item.on(false);
-                item.tip = Some(tr!("addins.no_workspace", name = &name));
-            }
-            Status::Available(_) => {}
+        let about = d.manifest.as_ref().map(|m| first_sentence(&m.description)).filter(|s| !s.is_empty());
+        let mut first = about.unwrap_or_else(|| tr!("addins.menu_about", name = &name));
+        let tabs = declared.as_ref().map(|w| w.ribbon.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(" · ")).filter(|t| !t.is_empty());
+        let version = d.manifest.as_ref().map(|m| tr!("addins.menu_version", version = &m.version)).unwrap_or_default();
+        let reason = match &d.status {
+            Status::Blocked(f) => Some(f.message().to_owned()),
+            Status::Available(_) if declared.is_none() => Some(tr!("addins.no_workspace", name = &name)),
+            Status::Available(_) => None,
+        };
+        if let Some(reason) = reason {
+            item = item.on(false);
+            first = reason.clone();
+            item.tip = Some(reason);
         }
-        items.push(item);
+        item.aliases.push(format!("workspace:menu:addin:{id}"));
+        items.push(item.detail(crate::ui_kit::ItemDetail {
+            lines: vec![first, tabs.unwrap_or(version)],
+            badge: current.then(|| tr!("ui.workspace_current").to_string()),
+            ramp: None,
+        }));
     }
     if app.addins.settings.show_add_more {
-        items.push(crate::context_menu::act("ui.addins.manage", tr!("addins.add_more"), ""));
+        let mut more = crate::context_menu::act("ui.addins.manage", tr!("addins.add_more"), "plus");
+        more.aliases.push("workspace:menu:add_more".into());
+        items.push(more.detail(crate::ui_kit::ItemDetail {
+            lines: vec![tr!("addins.add_more_about").to_owned(), tr!("addins.add_more_where").to_owned()],
+            badge: None,
+            ramp: None,
+        }));
     }
     items
+}
+
+/// A manifest description's first sentence, for a one-line menu row.
+fn first_sentence(text: &str) -> String {
+    let text = text.trim();
+    text.find(". ").map_or(text, |end| &text[..=end]).trim_end_matches('.').to_owned()
 }
 
 pub(crate) fn run(app: &mut SolveApp, action: &str, params: &Value) {
@@ -924,6 +1013,7 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
         app.addins.ctx = Some(ctx.clone());
     }
     ensure_scanned(app);
+    upload_logos(app, ctx);
     poll_starting(app);
     if app.addins.settings.prewarm && app.viewport.context_menu.is_some() && matches!(app.menu.target, crate::context_menu::Target::Workspace) {
         let ids: Vec<String> = installed(app).iter().filter_map(|d| id_of(d).map(str::to_owned)).collect();
@@ -1045,7 +1135,129 @@ fn short(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenario::rect_of;
     use craft_addin::node;
+
+    /// Three add-ins as the menu meets them: one with its icon and workspace, one blocked on this
+    /// platform, one that declares no workspace.
+    fn install_three(h: &mut crate::scenario::Harness) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("sc-addins-menu-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let manifest = |id: &str, name: &str, extra: Value| {
+            let mut m = json!({"id": id, "name": name, "version": "1.2.0", "description": format!("{name} does a thing. More words here."),
+                "platforms": [{"os": "windows", "arch": "x86_64", "executable": "bin/x.exe"}], "requires": []});
+            for (k, v) in extra.as_object().into_iter().flatten() {
+                m[k] = v.clone();
+            }
+            serde_json::from_value::<craft_addin_host::Manifest>(m).unwrap()
+        };
+        let ws = json!([{"id": "study", "name": "Field", "ribbon": [
+            {"name": "Setup", "groups": [{"name": "Study", "commands": [{"command": "stress", "title": "Stress", "icon": "mesh_body"}]}]},
+            {"name": "Solve", "groups": [{"name": "Solve", "commands": [{"command": "solve", "title": "Solve", "icon": "timeline_play"}]}]}],
+            "panels": []}]);
+        let field = root.join("field");
+        std::fs::create_dir_all(&field).unwrap();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([40, 120, 220, 255])).save(field.join("icon.png")).unwrap();
+        let available = |dir: &std::path::Path| Status::Available(LaunchSpec { executable: dir.join("bin/x.exe"), args: vec![], cwd: None });
+        let blocked = core::Code::PlatformUnsupported.failure("Blocked is not available here: no ARM build yet.");
+        h.app.addins.found = vec![
+            Discovered {
+                dir: field.clone(),
+                manifest: Some(manifest("field", "Field", json!({"workspaces": ws, "icon": "icon.png"}))),
+                status: available(&field),
+            },
+            Discovered { dir: root.join("blocked"), manifest: Some(manifest("blocked", "Blocked", json!({}))), status: Status::Blocked(blocked) },
+            Discovered { dir: root.join("bare"), manifest: Some(manifest("bare", "Bare", json!({}))), status: available(&root.join("bare")) },
+        ];
+        h.app.addins.logos = read_logos(&h.app.addins.found);
+        h.frames(2);
+        root
+    }
+
+    /// every row under the workspace menu is the same large row, Add more too; a row
+    /// that cannot open is greyed with its reason on hover and in its line.
+    #[test]
+    fn every_workspace_menu_row_is_one_height_with_the_reason_on_hover() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.preferences.workspace_follows_view = false;
+        h.call("ui.resize", json!({"width": 1200, "height": 1000}));
+        let root = install_three(&mut h);
+        assert!(logo(&h.app, "field").is_some(), "the add-in's own icon is uploaded");
+        let list = crate::context_menu::items(&h.app, &crate::context_menu::Target::Workspace);
+        let rows: Vec<_> = list.iter().filter(|i| i.id.starts_with("ui.addins.")).collect();
+        assert_eq!(rows.len(), 4, "three add-ins and Add more");
+        assert!(rows.iter().all(|r| r.detail.as_ref().is_some_and(|d| d.lines.len() == 2)), "two lines each, as Design's row");
+        assert_eq!(rows[0].detail.as_ref().unwrap().lines, ["Field does a thing", "Setup · Solve"]);
+        assert!(rows[0].enabled && rows[0].icon.is_empty(), "drawn with its own icon, not a kit name");
+        for (row, reason) in [(rows[1], "Blocked is not available here: no ARM build yet."), (rows[2], "Bare has no workspace to open.")] {
+            assert!(!row.enabled);
+            assert_eq!((row.tip.as_deref(), row.detail.as_ref().unwrap().lines[0].as_str()), (Some(reason), reason));
+            assert_eq!(&*row.icon, "prefs_plugins", "no icon of its own: the generic plug");
+        }
+        assert_eq!(rows[3].label, "Add more...");
+        h.step(&json!({"click": {"handle": "ribbon:workspace"}})).unwrap();
+        let heights: Vec<f32> = [
+            "workspace:menu:design",
+            "workspace:menu:render",
+            "workspace:menu:addin:field",
+            "workspace:menu:addin:blocked",
+            "workspace:menu:add_more",
+        ]
+        .iter()
+        .map(|name| rect_of(name).unwrap_or_else(|| panic!("{name} drawn")).height())
+        .collect();
+        assert!(heights.iter().all(|height| (height - crate::ui_kit::ItemDetail::row_height(2)).abs() <= 0.5), "{heights:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// the Add-ins page is the Plugins page's layout: the kit's plugin card per
+    /// add-in (icon tile, title, Enabled, Show in folder), status chip and actions inside it.
+    #[test]
+    fn the_addins_page_uses_the_plugin_cards() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1600, "height": 1200}));
+        let root = install_three(&mut h);
+        let reply = h.call("ui.prefs", json!({"open": "Add-ins"}));
+        assert!(reply["error"].is_null(), "{reply}");
+        h.frames(4);
+        for id in ["field", "blocked", "bare"] {
+            for part in [
+                format!("prefs:plugin:{id}:icon"),
+                format!("prefs:plugin:{id}:title"),
+                format!("prefs:addin:{id}:card"),
+                format!("prefs:addin:{id}:state"),
+            ] {
+                assert!(rect_of(&part).is_some(), "{part}");
+            }
+        }
+        let cards: Vec<_> = ["field", "blocked", "bare"].iter().map(|id| rect_of(&format!("prefs:addin:{id}:card")).unwrap()).collect();
+        assert!(cards.windows(2).all(|pair| pair[0].bottom() < pair[1].top() && (pair[0].width() - pair[1].width()).abs() < 0.5));
+        assert!(h.widget("Not available here").is_some() && h.widget("Show add-ins folder").is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The add-in workspace's tab row is Design's (same pills and height), its icon on the
+    /// workspace button.
+    #[test]
+    fn an_addin_workspace_uses_designs_tab_row() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1600, "height": 1000}));
+        let root = install_three(&mut h);
+        h.frames(2);
+        let design = solidcraft_ui_registry::rects("toolbar_tab:").first().map(|(_, r)| *r).expect("Design's tabs");
+        workspace::enter(&mut h.app, "addin:field/study").unwrap();
+        h.frames(3);
+        let setup = rect_of("addin:tab_rect:Setup").expect("the add-in's tab drawn by the ribbon's tab row");
+        assert!((setup.height() - design.height()).abs() <= 0.5 && (setup.top() - design.top()).abs() <= 0.5, "{setup:?} vs {design:?}");
+        assert!(rect_of("addin:tab_rect:Solve").is_some_and(|solve| solve.left() > setup.right() - 0.5));
+        assert!(crate::addin_workspace_logo(&h.app).is_some());
+        h.step(&json!({"click": {"handle": "addin:tab:Solve"}})).unwrap();
+        assert_eq!(h.app.addins.active.as_ref().map(|a| a.tab), Some(1));
+        let _ = workspace::leave_best_effort(&mut h.app);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     /// The SDK's builders and this host's ui-intent must agree on every wire kind.
     #[test]
@@ -1088,6 +1300,8 @@ mod tests {
 
     #[test]
     fn snapshots_out_of_order_or_outside_the_profile_are_not_shown() {
+        // The refusal is a catalog sentence: without the catalog it would be its bare id.
+        crate::i18n::install();
         let cache = Arc::new(Mutex::new(Cache::default()));
         let snap = |seq, root: Value| Snapshot { module: "echo.panel".into(), instance: 1, seq, root };
         accept(&cache, snap(5, node::body("echo.panel", "new")));
@@ -1097,6 +1311,6 @@ mod tests {
         accept(&cache, snap(6, json!({"id": "echo.panel", "kind": {"canvas": {}}})));
         let c = cache.lock().unwrap();
         assert!(c.root.is_none());
-        assert!(c.problem.as_deref().unwrap().contains("canvas"));
+        assert!(c.problem.as_deref().unwrap().contains("canvas"), "{:?}", c.problem);
     }
 }

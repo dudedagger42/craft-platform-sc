@@ -379,6 +379,14 @@ pub(crate) fn addin_previous_layout(_app: &SolveApp) -> Option<&solidcraft_engin
     None
 }
 
+/// The open add-in workspace's own app icon, for the workspace button.
+pub(crate) fn addin_workspace_logo(_app: &SolveApp) -> Option<egui::TextureId> {
+    #[cfg(feature = "addins")]
+    return addins::workspace::active_addin(_app).and_then(|id| addins::logo(_app, id));
+    #[cfg(not(feature = "addins"))]
+    None
+}
+
 pub(crate) fn addin_workspace_label(_app: &SolveApp) -> Option<(String, String)> {
     #[cfg(feature = "addins")]
     return addins::workspace::label(_app);

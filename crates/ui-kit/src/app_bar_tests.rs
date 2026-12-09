@@ -1588,6 +1588,7 @@ fn the_workspace_switcher_returns_its_click() {
         name: "Design",
         caption: "Workspace",
         icon: "ws_design",
+        picture: None,
         tip: "Change",
         open: false,
         floating: false,

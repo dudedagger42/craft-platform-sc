@@ -1106,7 +1106,13 @@ fn plugin_card(app: &mut SolveApp, ui: &mut egui::Ui, dir: &Path, plugin: &Plugi
         .push_id(&plugin.id, |ui| {
             ui_kit::settings_plugin_card_with_actions(
                 ui,
-                ui_kit::PluginCardContent { key: &plugin.id, name: &plugin.name, version: &plugin.version, description: &plugin.description },
+                ui_kit::PluginCardContent {
+                    key: &plugin.id,
+                    name: &plugin.name,
+                    version: &plugin.version,
+                    description: &plugin.description,
+                    icon: None,
+                },
                 &mut on,
                 &labels,
                 |ui| {

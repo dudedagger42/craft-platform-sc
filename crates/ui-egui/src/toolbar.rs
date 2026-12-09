@@ -2231,6 +2231,7 @@ fn ribbon_contents(app: &mut SolveApp, ui: &mut egui::Ui, shape: RibbonShape) ->
             } else {
                 "ws_design"
             },
+            picture: crate::addin_workspace_logo(app),
             tip: tr!(app, "ui.change_workspace"),
             open: app.viewport.context_menu.is_some()
                 && matches!(app.menu.target, crate::context_menu::Target::Workspace | crate::context_menu::Target::WorkspaceOptions),
