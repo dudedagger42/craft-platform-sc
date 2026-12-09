@@ -3893,6 +3893,8 @@ pub struct Switcher<'a> {
     pub caption: &'a str,
     /// A kit icon name.
     pub icon: &'a str,
+    /// A picture drawn in place of `icon`: an add-in workspace's own app icon.
+    pub picture: Option<egui::TextureId>,
     pub tip: &'a str,
     /// Its menu is open: drawn held.
     pub open: bool,
@@ -3973,7 +3975,10 @@ pub fn switcher(ui: &mut egui::Ui, data: &Switcher, ws: Rect) -> SwitcherClick {
     } else {
         let labels = data.labels;
         let icon = Rect::from_center_size(pos2(ws.center().x, ws.top() + if labels { 39.0 } else { 25.0 }), vec2(30.0, 30.0));
-        crate::icons::paint_icon(&painter, icon, data.icon, 1.0);
+        match data.picture {
+            Some(picture) => crate::Icon::Texture(picture).paint_plain(&painter, icon, 1.0),
+            None => crate::icons::paint_icon(&painter, icon, data.icon, 1.0),
+        }
         crate::ribbon::text(ui, pos2(ws.center().x, ws.top() + if labels { 69.0 } else { 50.0 }), data.name, t.font_button, t.text, true);
         // Long translations share the switcher's width with the arrow and its gap.
         let galley = egui::WidgetText::from(egui::RichText::new(data.caption).size(t.font_small).color(t.text_dim)).into_galley(

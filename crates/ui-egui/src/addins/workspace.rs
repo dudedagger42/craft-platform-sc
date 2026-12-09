@@ -183,19 +183,38 @@ pub(crate) fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, fo
     child.visuals_mut().selection.stroke.color = t.accent;
     let mut clicked = None;
     let mut tab = selected_tab.min(decl.ribbon.len().saturating_sub(1));
-    egui::ScrollArea::horizontal().id_salt("addin-workspace-tabs").auto_shrink([false, true]).show(&mut child, |ui| {
-        ui.horizontal(|ui| {
-            for (index, ribbon) in decl.ribbon.iter().enumerate() {
-                let kind = if tab == index { crate::ui_kit::Button::SmallSelected } else { crate::ui_kit::Button::Small };
-                let r = crate::ui_kit::button(ui, &ribbon.name, kind);
-                crate::scenario::publish_target(&format!("addin:tab:{}", ribbon.name), r.rect);
-                if r.clicked() {
-                    clicked = Some(tab == index);
-                    tab = index;
-                }
-            }
-        });
-    });
+    // The tab row is Design's: the same pills, accent and room for the command search.
+    let in_ribbon = !crate::toolbar::search_in_header(app);
+    let search_width =
+        if in_ribbon { crate::ui_kit::CommandSearch::closed_width(ui.ctx(), crate::keymap::display_for(app, "ui.palette").as_deref()) } else { 0.0 };
+    let active_name = decl.ribbon.get(tab).map_or("", |r| r.name.as_str());
+    let tabs = ribbon::Tabs {
+        tabs: decl
+            .ribbon
+            .iter()
+            .map(|r| ribbon::Tab { id: &r.name, label: &r.name, accent: crate::workspace::tab_accent(&t, ""), contextual: false, aliases: &[] })
+            .collect(),
+        active: active_name,
+        add: None,
+        menu_open_from: &|_| false,
+        search_width,
+        buttons: Vec::new(),
+        floating: crate::ui_kit::Container::for_layout(app.ui.layout, crate::ui_kit::Surface::Panel).floating(),
+        underline: None,
+        handles: TAB_HANDLES,
+    };
+    let row = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + ribbon::TAB_ROW_HEIGHT));
+    let out = ribbon::tabs(&mut child, &tabs, row);
+    if in_ribbon {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("sc_ribbon_search"), out.search));
+    }
+    for action in out.actions {
+        if let ribbon::TabAction::Select { index, already } = action {
+            clicked = Some(already);
+            tab = index;
+            ui.ctx().request_repaint();
+        }
+    }
     if let Some(a) = app.addins.active.as_mut() {
         a.tab = tab;
     }
@@ -314,6 +333,10 @@ pub(crate) fn ribbon(app: &mut SolveApp, ui: &mut egui::Ui, rect: egui::Rect, fo
     }
     clicked
 }
+
+/// Where an add-in workspace's tab row publishes its parts (`addin:tab:<name>` for scripts).
+const TAB_HANDLES: crate::ribbon::TabHandles<'static> =
+    crate::ribbon::TabHandles { tab: "addin:tab:", tab_rect: "addin:tab_rect:", add: "addin:add_tab", action: "addin:tab_action:" };
 
 /// The notifications that tell the add-in its workspace opened or closed.
 pub(crate) fn switch_note(ws: &str) -> wire::Switch {
