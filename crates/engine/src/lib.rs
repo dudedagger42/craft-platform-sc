@@ -5670,6 +5670,21 @@ impl Session {
         self.checkpoints.retain(|c| c.id != id);
     }
 
+    /// [`Session::scratch`] with a stop flag of its own: tripping [`Session::stop_token`] on the
+    /// copy stops its rebuild and nothing else, and stopping the real design does not reach it
+    /// (a goals run is stopped by its own Stop, not by the design closing).
+    pub fn scratch_with_own_stop(&self) -> Session {
+        let mut copy = self.scratch();
+        copy.stop = solidcraft_kernel::Stop::new();
+        copy
+    }
+
+    /// What `trial`, a rebuilt copy of this design, lost against it: the first failed feature,
+    /// lost joint or turned-over sketch, in words. None when it rebuilt as well as this did.
+    pub fn rebuild_regression(&self, trial: &Session) -> Option<String> {
+        cmd::parameter_sweep::regression(self, trial)
+    }
+
     /// A scratch copy of the session (same design and model, no history or log) to try
     /// commands on without touching this one. An active command can be named in a crash report.
     pub fn scratch(&self) -> Session {

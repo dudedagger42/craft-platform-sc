@@ -152,3 +152,32 @@ fn variants_refuse_unknown_names_and_unbounded_or_ambiguous_input() {
     }
     assert_eq!(s.doc.param("span").map(|p| p.expr.as_str()), Some("40 mm"));
 }
+
+/// Goals M0: a trial copy with its own stop flag. Stopping it stops its rebuild and nothing
+/// else; stopping the real design does not reach it; a rebuild that lost a feature is reported
+/// by `rebuild_regression` and one that did not is not.
+#[test]
+fn a_trial_copy_has_its_own_stop_flag_and_reports_what_its_rebuild_lost() {
+    let mut s = Session::default();
+    pinned(&mut s);
+    let mut trial = s.scratch_with_own_stop();
+    let flag = trial.stop_token();
+    assert!(!flag.is_stopped() && !s.stop_token().is_stopped());
+    flag.within(|| run(&mut trial, "parameters.change", json!({"changes": {"hx": 30}})));
+    assert_eq!(s.rebuild_regression(&trial), None, "a hole that still sits on the plate loses nothing");
+    let mut off = s.scratch_with_own_stop();
+    run(&mut off, "parameters.change", json!({"changes": {"hx": 80}}));
+    assert!(s.rebuild_regression(&off).is_some(), "a hole off the plate loses the pin's joint");
+    flag.stop();
+    // Work runs under the copy's flag (`Stop::within`), as the goals worker runs it.
+    // A stopped kernel call is an error like any other: the rebuild reports failed features.
+    let stopped = flag.within(|| trial.execute("parameters.change", &json!({"changes": {"hx": 25}})));
+    let why = stopped.err().map(|e| e.to_string()).or_else(|| s.rebuild_regression(&trial));
+    assert!(why.is_some(), "the tripped copy no longer rebuilds cleanly");
+    println!("stopped rebuild reports: {why:?}");
+    assert!(!s.stop_token().is_stopped(), "the real design's flag is its own");
+    let mut other = s.scratch_with_own_stop();
+    run(&mut other, "parameters.change", json!({"changes": {"hx": 25}}));
+    s.stop_computing();
+    assert!(!other.stop_token().is_stopped(), "stopping the real design does not reach a trial copy");
+}

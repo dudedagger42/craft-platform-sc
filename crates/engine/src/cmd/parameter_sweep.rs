@@ -158,6 +158,25 @@ fn compare(base: &Look, at: &Look) -> SweepChanges {
     SweepChanges { failed, warned, joints_lost, joints_flipped, sketches_flipped, sketches_failed }
 }
 
+/// What a rebuilt copy (`trial`) lost against the design it was copied from (`base`), in words:
+/// the first failed feature, lost joint or turned-over sketch. None when it rebuilt as well as
+/// the original did. The goals sweep calls this per point, so a failed rebuild is a failed point.
+pub(crate) fn regression(base: &Session, trial: &Session) -> Option<String> {
+    let c = compare(&look(base), &look(trial));
+    if !has_regressions(&c) {
+        return None;
+    }
+    Some(if let Some(f) = c.failed.first() {
+        format!("feature {} failed: {}", f.name, f.error)
+    } else if let Some(j) = c.joints_lost.first() {
+        format!("joint {} lost: {}", j.name, j.why)
+    } else if let Some(k) = c.sketches_failed.first() {
+        format!("sketch {} no longer solves", k.name)
+    } else {
+        "a joint or sketch turned over".to_owned()
+    })
+}
+
 fn has_regressions(c: &SweepChanges) -> bool {
     !c.failed.is_empty()
         || !c.joints_lost.is_empty()
