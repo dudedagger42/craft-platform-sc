@@ -266,6 +266,7 @@ fn card(app: &mut SolveApp, ui: &mut egui::Ui, d: &Discovered, m: &craft_addin_h
     let (status, tone) = state(app, d, &id);
     let reason = match &d.status {
         Status::Blocked(f) => Some(f.message().to_owned()),
+        Status::Available(_) if super::workspace::declaration(app, &id, None).is_none() => Some(tr!("addins.no_workspace", name = &m.name)),
         Status::Available(_) => None,
     };
     let logo = super::logo(app, &id);

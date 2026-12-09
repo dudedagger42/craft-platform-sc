@@ -402,18 +402,25 @@ fn ready(app: &SolveApp, id: &str) -> bool {
     app.addins.running.get(id).is_some_and(|r| r.stopped.is_none())
 }
 
-/// The add-ins' workspaces for the workspace menu, then "Add more...". Every row is a large row
-/// like Design's, Drawing's and Render's: the add-in's icon on a tile, its name, a line saying
-/// what it is (or why it cannot open here) and its ribbon tabs, so all rows are one height.
+/// The add-ins' workspaces for the workspace menu, then "Add more...". Only add-ins that can open
+/// are listed (FieldCraft first); one that is blocked or has no workspace shows its reason on
+/// Preferences > Add-ins only. Every row is a large row like Design's, Drawing's and Render's: the
+/// add-in's icon on a tile, its name, a line saying what it is and its ribbon tabs, so all rows
+/// are one height.
 pub(crate) fn switcher_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
     let mut items = Vec::new();
-    for d in installed(app) {
+    let mut found = installed(app);
+    found.sort_by_key(|d| id_of(d) != Some("fieldcraft"));
+    for d in found {
         let Some(id) = id_of(d) else { continue };
         let per = app.addins.settings.of(id);
-        if !per.enabled || !per.in_dropdown {
+        if !per.enabled || !per.in_dropdown || !matches!(d.status, Status::Available(_)) {
             continue;
         }
         let declared = workspace::declaration(app, id, None);
+        if declared.is_none() {
+            continue;
+        }
         let name = declared.as_ref().map_or_else(|| name_of(d), |w| w.name.clone());
         let ws = declared.as_ref().map(|w| w.id.clone()).unwrap_or_default();
         let mut item = crate::context_menu::act("ui.addins.open", &name, "").with(json!({ "addin": id, "workspace": ws }));
@@ -423,19 +430,9 @@ pub(crate) fn switcher_items(app: &SolveApp) -> Vec<crate::ui_kit::Item> {
             item = item.key("current");
         }
         let about = d.manifest.as_ref().map(|m| first_sentence(&m.description)).filter(|s| !s.is_empty());
-        let mut first = about.unwrap_or_else(|| tr!("addins.menu_about", name = &name));
+        let first = about.unwrap_or_else(|| tr!("addins.menu_about", name = &name));
         let tabs = declared.as_ref().map(|w| w.ribbon.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(" · ")).filter(|t| !t.is_empty());
         let version = d.manifest.as_ref().map(|m| tr!("addins.menu_version", version = &m.version)).unwrap_or_default();
-        let reason = match &d.status {
-            Status::Blocked(f) => Some(f.message().to_owned()),
-            Status::Available(_) if declared.is_none() => Some(tr!("addins.no_workspace", name = &name)),
-            Status::Available(_) => None,
-        };
-        if let Some(reason) = reason {
-            item = item.on(false);
-            first = reason.clone();
-            item.tip = Some(reason);
-        }
         item.aliases.push(format!("workspace:menu:addin:{id}"));
         items.push(item.detail(crate::ui_kit::ItemDetail {
             lines: vec![first, tabs.unwrap_or(version)],
@@ -1174,39 +1171,58 @@ mod tests {
         root
     }
 
-    /// every row under the workspace menu is the same large row, Add more too; a row
-    /// that cannot open is greyed with its reason on hover and in its line.
+    /// every row under the workspace menu is the same large row, Add more too.
+    /// an add-in that failed or is blocked is not in the menu at all (Preferences >
+    /// Add-ins shows it with its reason); working ones follow the built-ins, FieldCraft first,
+    /// then "Add more...".
     #[test]
-    fn every_workspace_menu_row_is_one_height_with_the_reason_on_hover() {
+    fn every_workspace_menu_row_is_one_height_with_failed_addins_left_out() {
         let mut h = crate::scenario::Harness::new();
         h.app.preferences.workspace_follows_view = false;
         h.call("ui.resize", json!({"width": 1200, "height": 1000}));
         let root = install_three(&mut h);
+        // FieldCraft is scanned after another working add-in and must still come first.
+        let mut fieldcraft = h.app.addins.found[0].clone();
+        let manifest = fieldcraft.manifest.as_mut().unwrap();
+        (manifest.id, manifest.name) = ("fieldcraft".into(), "FieldCraft".into());
+        manifest.workspaces[0].name = "FieldCraft".into();
+        h.app.addins.found.push(fieldcraft);
+        h.app.addins.logos = read_logos(&h.app.addins.found);
+        h.frames(2);
         assert!(logo(&h.app, "field").is_some(), "the add-in's own icon is uploaded");
         let list = crate::context_menu::items(&h.app, &crate::context_menu::Target::Workspace);
         let rows: Vec<_> = list.iter().filter(|i| i.id.starts_with("ui.addins.")).collect();
-        assert_eq!(rows.len(), 4, "three add-ins and Add more");
+        let labels: Vec<&str> = rows.iter().map(|r| &*r.label).collect();
+        assert_eq!(labels, ["FieldCraft", "Field", "Add more..."], "no blocked or workspace-less add-in; FieldCraft first, Add more right after");
+        assert!(rows.iter().all(|r| r.enabled), "nothing is greyed any more");
         assert!(rows.iter().all(|r| r.detail.as_ref().is_some_and(|d| d.lines.len() == 2)), "two lines each, as Design's row");
-        assert_eq!(rows[0].detail.as_ref().unwrap().lines, ["Field does a thing", "Setup · Solve"]);
-        assert!(rows[0].enabled && rows[0].icon.is_empty(), "drawn with its own icon, not a kit name");
-        for (row, reason) in [(rows[1], "Blocked is not available here: no ARM build yet."), (rows[2], "Bare has no workspace to open.")] {
-            assert!(!row.enabled);
-            assert_eq!((row.tip.as_deref(), row.detail.as_ref().unwrap().lines[0].as_str()), (Some(reason), reason));
-            assert_eq!(&*row.icon, "prefs_plugins", "no icon of its own: the generic plug");
-        }
-        assert_eq!(rows[3].label, "Add more...");
+        assert_eq!(rows[1].detail.as_ref().unwrap().lines, ["Field does a thing", "Setup · Solve"]);
+        assert!(rows[..2].iter().all(|r| r.icon.is_empty()), "drawn with their own icon, not a kit name");
         h.step(&json!({"click": {"handle": "ribbon:workspace"}})).unwrap();
-        let heights: Vec<f32> = [
-            "workspace:menu:design",
-            "workspace:menu:render",
-            "workspace:menu:addin:field",
-            "workspace:menu:addin:blocked",
-            "workspace:menu:add_more",
-        ]
-        .iter()
-        .map(|name| rect_of(name).unwrap_or_else(|| panic!("{name} drawn")).height())
-        .collect();
+        let heights: Vec<f32> =
+            ["workspace:menu:design", "workspace:menu:render", "workspace:menu:addin:fieldcraft", "workspace:menu:addin:field", "workspace:menu:add_more"]
+                .iter()
+                .map(|name| rect_of(name).unwrap_or_else(|| panic!("{name} drawn")).height())
+                .collect();
         assert!(heights.iter().all(|height| (height - crate::ui_kit::ItemDetail::row_height(2)).abs() <= 0.5), "{heights:?}");
+        for hidden in ["blocked", "bare"] {
+            assert!(rect_of(&format!("workspace:menu:addin:{hidden}")).is_none(), "{hidden} is not in the menu");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// what the menu leaves out stays on Preferences > Add-ins with its reason.
+    #[test]
+    fn the_addins_page_keeps_the_failed_ones_with_their_reason() {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1600, "height": 1200}));
+        let root = install_three(&mut h);
+        let reply = h.call("ui.prefs", json!({"open": "Add-ins"}));
+        assert!(reply["error"].is_null(), "{reply}");
+        h.frames(4);
+        assert!(h.widget("Blocked is not available here: no ARM build yet.").is_some(), "the blocked add-in's reason");
+        assert!(h.widget("Bare has no workspace to open.").is_some(), "the workspace-less add-in's reason");
         let _ = std::fs::remove_dir_all(root);
     }
 
