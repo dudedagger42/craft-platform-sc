@@ -10,6 +10,7 @@
 //! command keeps it alive, with a line at the bottom of the window.
 
 pub(crate) mod bridge;
+pub(crate) mod overlay;
 pub(crate) mod settings;
 pub(crate) mod workspace;
 
@@ -24,6 +25,7 @@ use craft_addin_host::craft_channel::design::{self, FacePick};
 use craft_addin_host::craft_channel::frame::Limits;
 use craft_addin_host::craft_channel::message::core::{self, CapabilityVersion, Product};
 use craft_addin_host::craft_channel::message::{Class, Failure};
+use craft_addin_host::craft_channel::overlay as overlay_wire;
 use craft_addin_host::craft_channel::ui::{self as wire, ModuleDecl, Snapshot};
 use craft_addin_host::craft_channel::workspace::{self as ws_wire, Workspace};
 use craft_addin_host::{AddinProcess, Discovered, HostInfo, Incoming, LaunchSpec, Pending, Status, Supervisor, discover};
@@ -54,6 +56,10 @@ pub(crate) struct State {
     pub(crate) bridge: bridge::Bridge,
     field: Option<Field>,
     generation: u64,
+    /// The overlay sets every add-in has shown (drawn only while its workspace is open), and the
+    /// counter that tells the scene they changed.
+    overlays: Vec<overlay::Overlay>,
+    overlay_counter: u64,
     timing: Option<Timing>,
     /// Woken from the channel threads when an add-in sends something.
     ctx: Option<egui::Context>,
@@ -324,6 +330,7 @@ fn host_info() -> HostInfo {
             offer(commands::NAME, commands::MAJOR, commands::MINOR),
             offer(design::DESIGN, design::MAJOR, design::MINOR),
             offer(design::VALUES, design::MAJOR, design::MINOR),
+            offer(overlay_wire::OVERLAY, overlay_wire::MAJOR, overlay_wire::MINOR),
             offer(ws_wire::NAME, ws_wire::MAJOR, ws_wire::MINOR),
         ],
         limits: Limits::default(),
@@ -657,6 +664,7 @@ fn stop(app: &mut SolveApp, id: &str) {
     if app.addins.field.as_ref().is_some_and(|f| f.addin == id) {
         app.addins.field = None;
     }
+    clear_overlays(&mut app.addins, id, None);
     let name = installed(app).into_iter().find(|d| id_of(d) == Some(id)).map(name_of).unwrap_or_default();
     set_notes(app, id, Some(tr!("addins.stopped", name = &name)), true);
 }
@@ -798,7 +806,7 @@ fn sync_design(session: &solidcraft_engine::Session, running: &mut Running) {
         })
         .collect();
     if running.sent.selection.as_ref() != Some(&faces) {
-        let _ = process.conn.notify(design::SELECTION, &design::Selection { faces: faces.clone() });
+        let _ = process.conn.notify(design::SELECTION, &design::Selection { faces: faces.clone(), points: Vec::new() });
         running.sent.selection = Some(faces);
     }
 }
@@ -824,11 +832,129 @@ pub(crate) fn field_mode(app: &SolveApp) -> Option<solidcraft_viewport::Analysis
     Some(solidcraft_viewport::AnalysisMode::Values { low: f.low, high: f.high })
 }
 
+/// Most overlay sets one add-in shows at a time.
+const MAX_OVERLAY_SETS: usize = 16;
+
+/// An `overlay.show` or `overlay.clear` from add-in `id`. `bodies` are the meshes it was sent (by
+/// name and revision): a set computed for another revision shows nothing, nor does an invalid one.
+fn apply_overlay(state: &mut State, id: &str, method: &str, params: Value, bodies: &[(String, u64, Arc<solidcraft_engine::geom::Mesh>)]) {
+    if method == overlay_wire::CLEAR {
+        let which = serde_json::from_value::<overlay_wire::Clear>(params).ok().and_then(|c| c.id);
+        clear_overlays(state, id, which.as_deref());
+        return;
+    }
+    let set = match serde_json::from_value::<overlay_wire::Set>(params) {
+        Ok(set) => set,
+        Err(e) => return log::warn!("Add-in {id}: overlay.show is not a set: {e}"),
+    };
+    if let Err(e) = set.check() {
+        return log::warn!("Add-in {id}: overlay set refused: {e}");
+    }
+    let Some(mesh) = bodies.iter().find(|(n, r, _)| *n == set.body && *r == set.revision).map(|(_, _, m)| m.clone()) else {
+        return log::info!("Add-in {id}: overlay `{}` is for a revision of {} that is not the current one", set.id, set.body);
+    };
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in &mesh.positions {
+        for (k, c) in [p.x, p.y, p.z].into_iter().enumerate() {
+            lo[k] = lo[k].min(c);
+            hi[k] = hi[k].max(c);
+        }
+    }
+    let diag = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    let diag = if diag.is_finite() && diag > 0.0 { diag } else { 100.0 };
+    let (runs, decimated) = overlay::lines_of(&set, diag);
+    state.overlays.retain(|o| !(o.addin == id && o.set.id == set.id));
+    if state.overlays.iter().filter(|o| o.addin == id).count() >= MAX_OVERLAY_SETS {
+        return log::warn!("Add-in {id}: more than {MAX_OVERLAY_SETS} overlay sets; `{}` is not shown", set.id);
+    }
+    if decimated {
+        log::info!("Add-in {id}: overlay `{}` has more lines than one set draws; points were dropped", set.id);
+    }
+    state.overlay_counter += 1;
+    state.overlays.push(overlay::Overlay { addin: id.to_owned(), set, mesh, runs, generation: state.overlay_counter });
+}
+
+/// Removes add-in `id`'s set `which`, or all of its sets.
+fn clear_overlays(state: &mut State, id: &str, which: Option<&str>) {
+    let before = state.overlays.len();
+    state.overlays.retain(|o| !(o.addin == id && which.is_none_or(|w| o.set.id == w)));
+    if state.overlays.len() != before {
+        state.overlay_counter += 1;
+    }
+}
+
+/// Drops the sets whose body is gone or has another mesh now (the design changed).
+fn prune_overlays(app: &mut SolveApp) {
+    if app.addins.overlays.is_empty() {
+        return;
+    }
+    let st = crate::open_meshing::session_world(&app.session);
+    let before = app.addins.overlays.len();
+    app.addins.overlays.retain(|o| st.bodies.iter().any(|b| b.name == o.set.body && Arc::ptr_eq(&b.mesh(), &o.mesh)));
+    if app.addins.overlays.len() != before {
+        app.addins.overlay_counter += 1;
+    }
+}
+
+/// The overlay sets drawn now: those of the add-in whose workspace is open.
+fn shown_overlays(app: &SolveApp) -> impl Iterator<Item = &overlay::Overlay> {
+    let active = workspace::active_addin(app);
+    app.addins.overlays.iter().filter(move |o| Some(o.addin.as_str()) == active)
+}
+
+/// Changes whenever the sets drawn do (one is shown, replaced, cleared, or the workspace
+/// changes); 0 while none is drawn.
+pub(crate) fn overlay_generation(app: &SolveApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut any = false;
+    for o in shown_overlays(app) {
+        any = true;
+        (&o.addin, &o.set.id, o.generation).hash(&mut h);
+    }
+    if any { h.finish() | 1 } else { 0 }
+}
+
+/// The shown sets' lines for a picture of the view (`view_scene`): a `SceneLine` per colour run.
+pub(crate) fn overlay_scene_lines(app: &SolveApp) -> Vec<solidcraft_viewport::SceneLine> {
+    shown_overlays(app)
+        .flat_map(|o| o.runs.iter())
+        .map(|run| {
+            let [r, g, b] = overlay::colour(run.t);
+            solidcraft_viewport::SceneLine {
+                points: run.points.iter().map(|p| cad_values::Vec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))).collect(),
+                color: solidcraft_viewport::Rgb(r, g, b),
+                alpha: 1.0,
+                width: f64::from(overlay::WIDTH),
+                on_top: false,
+                motion_slot: 0,
+            }
+        })
+        .collect()
+}
+
+/// Appends the shown sets' lines to the scene: a line per colour run.
+pub(crate) fn overlay_lines(app: &SolveApp, sc: &mut crate::gpu::GpuScene) {
+    for o in shown_overlays(app) {
+        let mut colours: std::collections::HashMap<[u8; 3], _> = std::collections::HashMap::new();
+        for run in &o.runs {
+            let rgb = overlay::colour(run.t);
+            let index = *colours.entry(rgb).or_insert_with(|| sc.color([rgb[0], rgb[1], rgb[2], 255]));
+            for w in run.points.windows(2) {
+                if let (Some(a), Some(b)) = (w.first(), w.get(1)) {
+                    sc.line(*a, *b, index, overlay::WIDTH, false);
+                }
+            }
+        }
+    }
+}
+
 /// Pumps every running add-in: design changes out, notifications in, queued intents, finished
 /// requests.
 pub(crate) fn tick(app: &mut SolveApp) {
     let mut messages = Vec::new();
     let mut field: Option<Option<Field>> = None;
+    let mut overlay_changes: Vec<(String, String, Value)> = Vec::new();
     for (id, running) in app.addins.running.iter_mut() {
         if running.stopped.is_none() {
             sync_design(&app.session, running);
@@ -859,6 +985,9 @@ pub(crate) fn tick(app: &mut SolveApp) {
                     }
                 }
                 Incoming::Notify { method, .. } if method == design::CLEAR => field = Some(None),
+                Incoming::Notify { method, params } if method == overlay_wire::SHOW || method == overlay_wire::CLEAR => {
+                    overlay_changes.push((id.clone(), method, params));
+                }
                 Incoming::Notify { method, params } if method == wire::SNAPSHOT => {
                     if let Ok(s) = serde_json::from_value::<Snapshot>(params)
                         && let Some((_, cache)) = running.modules.iter().find(|(d, _)| d.id == s.module)
@@ -878,6 +1007,7 @@ pub(crate) fn tick(app: &mut SolveApp) {
                 Incoming::Closed { reason } => {
                     let text = reason.unwrap_or_else(|| "it exited".into());
                     running.stopped = Some(tr!("addins.stopped_because", name = &running.name, reason = &text));
+                    overlay_changes.push((id.clone(), overlay_wire::CLEAR.to_owned(), Value::Null));
                 }
             }
         }
@@ -927,6 +1057,11 @@ pub(crate) fn tick(app: &mut SolveApp) {
     if let Some(field) = field {
         app.addins.field = field;
     }
+    for (id, method, params) in overlay_changes {
+        let sent = app.addins.running.get(&id).map(|r| r.sent.bodies.clone()).unwrap_or_default();
+        apply_overlay(&mut app.addins, &id, &method, params, &sent);
+    }
+    prune_overlays(app);
     for (text, error) in messages {
         app.set_status(text, error);
     }
@@ -1080,14 +1215,35 @@ fn show_jobs(app: &mut SolveApp, ctx: &egui::Context) {
 }
 
 /// The colour ramp of the shown result, in the view's bottom-left corner.
+/// The legends on screen: the result's on a body first, then the shown overlay sets' (each
+/// `Own` set's, one per field and unit for the `Shared` ones).
+pub(crate) fn legend_rows(app: &SolveApp) -> Vec<overlay::LegendRow> {
+    let mut rows = Vec::new();
+    if let Some(f) = shown_field(app) {
+        rows.push(overlay::LegendRow {
+            title: tr!("addins.result_on", result = &f.title, body = &f.body),
+            unit: f.unit.clone(),
+            low: f.low,
+            high: f.high,
+        });
+    }
+    rows.extend(overlay::legends(shown_overlays(app).map(|o| &o.set)));
+    rows
+}
+
 fn show_legend(app: &SolveApp, ctx: &egui::Context) {
-    let Some(f) = shown_field(app) else { return };
+    let rows = legend_rows(app);
+    if rows.is_empty() {
+        return;
+    }
     let corner = app.viewport.layout.as_ref().map_or_else(|| ctx.content_rect().left_bottom(), |l| l.middle.left_bottom());
-    let (title, unit, low, high) = (tr!("addins.result_on", result = &f.title, body = &f.body), f.unit.clone(), f.low, f.high);
-    egui::Area::new(egui::Id::unique("craft-addin-legend")).fixed_pos(corner + egui::vec2(16.0, -110.0)).interactable(false).show(ctx, |ui| {
+    let up = 110.0 + 50.0 * (rows.len() - 1) as f32;
+    egui::Area::new(egui::Id::unique("craft-addin-legend")).fixed_pos(corner + egui::vec2(16.0, -up)).interactable(false).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             ui.set_width(270.0);
-            legend_bar(ui, &title, &unit, low, high);
+            for row in &rows {
+                legend_bar(ui, &row.title, &row.unit, row.low, row.high);
+            }
         });
     });
 }
@@ -1095,7 +1251,6 @@ fn show_legend(app: &SolveApp, ctx: &egui::Context) {
 /// The colour ramp of an add-in result, low to high, as the viewport draws it (the
 /// curvature colours' ramp: flat's colour at `low`, tight's at `high`).
 fn legend_bar(ui: &mut egui::Ui, title: &str, unit: &str, low: f64, high: f64) {
-    let ramp = solidcraft_theme::Tokens::get().analysis.curvature;
     let col = |c: [f32; 3]| egui::Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
     ui.add_space(4.0);
     ui.strong(title);
@@ -1104,8 +1259,7 @@ fn legend_bar(ui: &mut egui::Ui, title: &str, unit: &str, low: f64, high: f64) {
     let steps = 32;
     for i in 0..steps {
         let t = i as f32 / (steps - 1) as f32;
-        let (a, b, u) = if t < 0.5 { (ramp[0], ramp[1], t * 2.0) } else { (ramp[1], ramp[2], t * 2.0 - 1.0) };
-        let c = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+        let c = overlay::ramp(t);
         let x0 = rect.left() + rect.width() * i as f32 / steps as f32;
         let x1 = rect.left() + rect.width() * (i + 1) as f32 / steps as f32;
         painter.rect_filled(egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range()), 0.0, col(c));
@@ -1169,6 +1323,187 @@ mod tests {
         h.app.addins.logos = read_logos(&h.app.addins.found);
         h.frames(2);
         root
+    }
+
+    /// The meshes of the harness's bodies as the host sent them to an add-in, one revision each.
+    fn sent(h: &crate::scenario::Harness, revision: u64) -> Vec<(String, u64, Arc<solidcraft_engine::geom::Mesh>)> {
+        let st = crate::open_meshing::session_world(&h.app.session);
+        st.bodies.iter().map(|b| (b.name.clone(), revision, b.mesh())).collect()
+    }
+
+    fn show(h: &mut crate::scenario::Harness, addin: &str, set: Value, revision: u64) {
+        let bodies = sent(h, revision);
+        apply_overlay(&mut h.app.addins, addin, overlay_wire::SHOW, set, &bodies);
+    }
+
+    /// The overlay's lines in the scene the viewport builds: the colours of the records the
+    /// overlay's ramp could have drawn (its two ends and its middle), counted.
+    fn drawn(h: &crate::scenario::Harness) -> (usize, usize, usize, usize) {
+        let scene = crate::viewport::build_scene(&h.app).merged();
+        let palette = scene.palette.clone();
+        let want = [overlay::colour(Some(0.0)), overlay::colour(Some(1.0)), overlay::colour(Some(16.0 / 31.0)), overlay::colour(None)];
+        let mut counts = [0usize; 4];
+        for record in scene.lines.as_chunks::<{ crate::gpu::LINE_SIZE }>().0 {
+            let word = |i: usize| u32::from_le_bytes([record[i * 4], record[i * 4 + 1], record[i * 4 + 2], record[i * 4 + 3]]);
+            if word(7) != overlay::WIDTH.to_bits() {
+                continue;
+            }
+            let Some(rgba) = palette.get(crate::gpu::PaletteIndex(word(6))) else { continue };
+            if let Some(k) = want.iter().position(|w| w[..] == rgba[..3]) {
+                counts[k] += 1;
+            }
+        }
+        (counts[0], counts[1], counts[2], counts[3])
+    }
+
+    fn streamlines(n: usize) -> Value {
+        let line = |y: f64| {
+            (vec![[0.0, y, 25.0], [5.0, y, 25.0], [10.0, y, 25.0], [15.0, y, 25.0], [20.0, y, 25.0]], [0.0, 0.0, 10.0, 10.0, 10.0].map(Some).to_vec())
+        };
+        let lines: Vec<_> = (0..n).map(|k| line(2.0 + k as f64)).collect();
+        overlay::tests::set_json("streamlines", "Block", 3, &lines, "shared")
+    }
+
+    fn harness_with_block() -> (crate::scenario::Harness, std::path::PathBuf) {
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1400, "height": 900}));
+        let root = install_three(&mut h);
+        h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 20, "body_name": "Block"})).unwrap();
+        h.frames(2);
+        (h, root)
+    }
+
+    /// M2: an add-in's lines arrive as colour runs (the ramp's ends for the ends of the field),
+    /// only while its workspace is open and for the revision it was computed on, and go on
+    /// overlay.clear, with the add-in's exit, and when the design changes.
+    #[test]
+    fn overlay_lines_are_colour_runs_shown_only_in_their_workspace_and_cleared() {
+        let (mut h, root) = harness_with_block();
+        let none = drawn(&h);
+        workspace::enter(&mut h.app, "addin:field/study").unwrap();
+        h.frames(2);
+        assert_eq!(overlay_generation(&h.app), 0, "nothing shown yet");
+        // Two lines of five points: values 0, 0, 10, 10, 10 make a run at each end of the ramp
+        // and one in the middle bucket (5), so per line one low segment, one middle, two high.
+        show(&mut h, "field", streamlines(2), 3);
+        h.frames(2);
+        assert_ne!(overlay_generation(&h.app), 0);
+        let (low, high, middle, grey) = drawn(&h);
+        assert_eq!((low - none.0, high - none.1, middle - none.2, grey - none.3), (2, 4, 2, 0), "segments by colour");
+        // The legend is one shared row, the field's ends.
+        let rows = legend_rows(&h.app);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].low, rows[0].high, rows[0].unit.as_str()), (0.0, 10.0, "m/s"));
+        // Another revision, and a set that does not check, show nothing and change nothing.
+        let generation = overlay_generation(&h.app);
+        show(&mut h, "field", overlay::tests::set_json("old", "Block", 99, &[], "own"), 3);
+        let mut bad = streamlines(1);
+        bad["color_by"] = json!("pressure");
+        show(&mut h, "field", bad, 3);
+        assert_eq!((overlay_generation(&h.app), h.app.addins.overlays.len()), (generation, 1));
+        // A set with the same id replaces itself.
+        show(&mut h, "field", streamlines(3), 3);
+        assert_eq!(h.app.addins.overlays.len(), 1);
+        h.frames(2);
+        assert_eq!(drawn(&h).1 - none.1, 6);
+        // Leaving the workspace hides it; coming back shows it; another add-in's sets stay out.
+        show(&mut h, "other", streamlines(1), 3);
+        let _ = workspace::leave_best_effort(&mut h.app);
+        h.frames(2);
+        assert_eq!(overlay_generation(&h.app), 0);
+        assert_eq!(drawn(&h), none, "hidden outside the workspace");
+        workspace::enter(&mut h.app, "addin:field/study").unwrap();
+        h.frames(2);
+        assert_eq!(drawn(&h).1 - none.1, 6, "the other add-in's set is not drawn here");
+        // overlay.clear {id}, then {} (all of this add-in's, not another's).
+        let bodies = sent(&h, 3);
+        apply_overlay(&mut h.app.addins, "field", overlay_wire::SHOW, overlay::tests::set_json("b", "Block", 3, &[], "own"), &bodies);
+        apply_overlay(&mut h.app.addins, "field", overlay_wire::CLEAR, json!({"id": "streamlines"}), &bodies);
+        assert_eq!(h.app.addins.overlays.iter().filter(|o| o.addin == "field").map(|o| o.set.id.as_str()).collect::<Vec<_>>(), ["b"]);
+        apply_overlay(&mut h.app.addins, "field", overlay_wire::SHOW, streamlines(1), &bodies);
+        apply_overlay(&mut h.app.addins, "field", overlay_wire::CLEAR, json!({}), &bodies);
+        assert_eq!(h.app.addins.overlays.iter().map(|o| o.addin.as_str()).collect::<Vec<_>>(), ["other"]);
+        // The add-in exiting takes its sets with it.
+        show(&mut h, "field", streamlines(1), 3);
+        stop(&mut h.app, "field");
+        assert_eq!(h.app.addins.overlays.iter().map(|o| o.addin.as_str()).collect::<Vec<_>>(), ["other"]);
+        // A design change (the body goes) drops the sets computed on it.
+        h.app.run("edit.undo", json!({})).unwrap();
+        tick(&mut h.app);
+        assert!(h.app.addins.overlays.is_empty(), "{:?}", h.app.addins.overlays.len());
+        let _ = workspace::leave_best_effort(&mut h.app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The host negotiates `overlay@0` as a capability it serves, beside design and values.
+    #[test]
+    fn the_host_offers_overlay() {
+        let info = host_info();
+        assert!(info.offers.iter().any(|o| o.name == overlay_wire::OVERLAY && o.major == overlay_wire::MAJOR));
+    }
+
+    /// A set over the 20 thousand line cap draws within it in the scene.
+    #[test]
+    fn an_overlay_over_the_line_cap_draws_within_it() {
+        let (mut h, root) = harness_with_block();
+        let none = drawn(&h);
+        workspace::enter(&mut h.app, "addin:field/study").unwrap();
+        let values: Vec<Option<f64>> = (0..250_000).map(|i| Some(if i % 2 == 0 { 0.0 } else { 10.0 })).collect();
+        let points: Vec<[f64; 3]> = (0..250_000).map(|i| [i as f64 * 1e-4, 5.0, 25.0]).collect();
+        show(&mut h, "field", overlay::tests::set_json("dense", "Block", 3, &[(points, values)], "own"), 3);
+        let o = h.app.addins.overlays.first().expect("the set is shown");
+        assert!(o.runs.len() <= overlay::MAX_LINES, "{} runs", o.runs.len());
+        h.frames(2);
+        let (low, high, middle, grey) = drawn(&h);
+        let segments = (low - none.0) + (high - none.1) + (middle - none.2) + (grey - none.3);
+        assert!(segments > 0 && segments <= overlay::MAX_SEGMENTS, "{segments} segments");
+        let _ = workspace::leave_best_effort(&mut h.app);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The picture of a fake add-in's lines over a block, into `$SOLIDCRAFT_SCENARIO_SHOTS`
+    /// (shots/73-m2-overlay-lines.png) when that is set.
+    #[test]
+    fn a_fake_addins_lines_are_drawn_over_the_body() {
+        let (mut h, root) = harness_with_block();
+        workspace::enter(&mut h.app, "addin:field/study").unwrap();
+        // Streamlines bending round the middle of the 40 x 20 x 20 block's top, values rising along them.
+        let lines: Vec<(Vec<[f64; 3]>, Vec<Option<f64>>)> = (0..9)
+            .map(|k| {
+                let y = 2.0 + 2.0 * k as f64;
+                let p: Vec<[f64; 3]> = (0..=40)
+                    .map(|i| [i as f64, y, 21.5 + 2.5 * (-((i as f64 - 20.0) / 8.0).powi(2)).exp() * (1.0 - (y - 10.0).abs() / 12.0)])
+                    .collect();
+                let v = (0..=40).map(|i| Some(4.0 + 6.0 * (-((i as f64 - 20.0) / 10.0).powi(2)).exp() * (1.0 - (y - 10.0).abs() / 14.0))).collect();
+                (p, v)
+            })
+            .collect();
+        show(&mut h, "field", overlay::tests::set_json("streamlines", "Block", 3, &lines, "shared"), 3);
+        h.frames(3);
+        assert!(overlay_generation(&h.app) != 0);
+        let (low, high, middle, _) = drawn(&h);
+        assert!(low + high + middle > 0, "the lines are in the scene");
+        // The picture's scene has the same runs as SceneLines, in the ramp's colours.
+        let scene = crate::control::view_scene(&h.app, solidcraft_engine::view::Guides { grid: false, axes: false }).unwrap();
+        let runs: usize = h.app.addins.overlays.iter().map(|o| o.runs.len()).sum();
+        let ramp_ends = [overlay::colour(Some(0.0)), overlay::colour(Some(1.0))];
+        let drawn_runs = scene.lines.iter().filter(|l| l.width == f64::from(overlay::WIDTH) && l.points.len() >= 2).count();
+        assert_eq!(drawn_runs, runs, "a SceneLine per colour run");
+        assert!(scene.lines.iter().any(|l| ramp_ends.contains(&[l.color.0, l.color.1, l.color.2])));
+        if let Some(dir) = solidcraft_engine::geom::env::var("SCENARIO_SHOTS") {
+            if solidcraft_engine::capture::installed().is_none() {
+                solidcraft_engine::capture::install(Arc::new(|scene, cam, w, h| {
+                    let (rgba, renderer) = solidcraft_gpu::env::headless_rgba(scene, cam, w, h)?;
+                    Ok(solidcraft_engine::capture::Picture { rgba, renderer })
+                }));
+            }
+            let path = std::path::Path::new(&dir).join("73-m2-overlay-lines.png");
+            let r = h.call("ui.render", json!({"path": path.to_string_lossy(), "width": 1000, "height": 700}));
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        let _ = workspace::leave_best_effort(&mut h.app);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// every row under the workspace menu is the same large row, Add more too.
