@@ -838,6 +838,8 @@ pub(crate) fn view_scene(app: &SolveApp, guides: solidcraft_engine::view::Guides
         app.preferences.cosmetic_threads,
     )
     .map_err(|e| e.to_string())?;
+    #[cfg(feature = "addins")]
+    scene.lines.extend(crate::addins::overlay_scene_lines(app));
     scene.plain_cap = !crate::viewport::section_hatch(app);
     if app.preferences.section_hatch == crate::prefs::SectionHatch::One {
         scene.part_hatch = None;

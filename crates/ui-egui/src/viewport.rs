@@ -1442,6 +1442,8 @@ fn base_scene_key_with_names(
     }
     #[cfg(feature = "addins")]
     crate::addins::field_generation(app).hash(&mut h);
+    #[cfg(feature = "addins")]
+    crate::addins::overlay_generation(app).hash(&mut h);
     // So are the faces Isocurve Analysis shows (their curves follow the bodies, hashed above).
     for pick in &app.session.isocurves {
         pick.body.hash(&mut h);
@@ -3872,6 +3874,8 @@ fn build_scene_published(app: &SolveApp) -> (GpuScene, PublishedBlocks) {
     section_outlines(&mut sc, app, &st);
     continuity_seams(&mut sc, app);
     isocurves(&mut sc, app);
+    #[cfg(feature = "addins")]
+    crate::addins::overlay_lines(app, &mut sc);
     control_nets(&mut sc, app);
     crate::edit_in_place::draw_context(app, &mut sc);
     let mut block_of = std::collections::HashMap::with_capacity(sc.blocks.len() * 8);
@@ -9121,6 +9125,8 @@ fn highlight_geometry_key_with(app: &SolveApp, model_key: u64, selected: &[Sel])
     app.session.analysis.is_some().hash(&mut h);
     #[cfg(feature = "addins")]
     crate::addins::field_generation(app).hash(&mut h);
+    #[cfg(feature = "addins")]
+    crate::addins::overlay_generation(app).hash(&mut h);
     crate::render_workspace::assign::preview_key(app).hash(&mut h);
     crate::selection_mode::picks(app).hash(&mut h);
     crate::render_workspace::active(app).hash(&mut h);
