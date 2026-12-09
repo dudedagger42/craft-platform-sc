@@ -1199,11 +1199,16 @@ mod tests {
         assert_eq!(rows[1].detail.as_ref().unwrap().lines, ["Field does a thing", "Setup · Solve"]);
         assert!(rows[..2].iter().all(|r| r.icon.is_empty()), "drawn with their own icon, not a kit name");
         h.step(&json!({"click": {"handle": "ribbon:workspace"}})).unwrap();
-        let heights: Vec<f32> =
-            ["workspace:menu:design", "workspace:menu:render", "workspace:menu:addin:fieldcraft", "workspace:menu:addin:field", "workspace:menu:add_more"]
-                .iter()
-                .map(|name| rect_of(name).unwrap_or_else(|| panic!("{name} drawn")).height())
-                .collect();
+        let heights: Vec<f32> = [
+            "workspace:menu:design",
+            "workspace:menu:render",
+            "workspace:menu:addin:fieldcraft",
+            "workspace:menu:addin:field",
+            "workspace:menu:add_more",
+        ]
+        .iter()
+        .map(|name| rect_of(name).unwrap_or_else(|| panic!("{name} drawn")).height())
+        .collect();
         assert!(heights.iter().all(|height| (height - crate::ui_kit::ItemDetail::row_height(2)).abs() <= 0.5), "{heights:?}");
         for hidden in ["blocked", "bare"] {
             assert!(rect_of(&format!("workspace:menu:addin:{hidden}")).is_none(), "{hidden} is not in the menu");
@@ -1273,6 +1278,153 @@ mod tests {
         assert_eq!(h.app.addins.active.as_ref().map(|a| a.tab), Some(1));
         let _ = workspace::leave_best_effort(&mut h.app);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An L bracket whose plate thickness is the parameter `t` (bracket stand-in for M0).
+    fn m0_bracket() -> solidcraft_engine::Session {
+        let mut s = solidcraft_engine::Session::default();
+        let run = |s: &mut solidcraft_engine::Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        run(&mut s, "parameters.add", json!({"name": "t", "expression": "8 mm"}));
+        run(&mut s, "solid.box", json!({"length": 60, "width": 40, "height": "t", "corner": [0, 0, 0], "name": "Plate"}));
+        run(&mut s, "solid.box", json!({"length": "t", "width": 40, "height": 50, "corner": [0, 0, 0], "operation": "join"}));
+        s
+    }
+
+    /// A straight tube swept along a 300 mm path; its bore is the parameter `d` (duct stand-in).
+    fn m0_duct() -> solidcraft_engine::Session {
+        let mut s = solidcraft_engine::Session::default();
+        let run = |s: &mut solidcraft_engine::Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        run(&mut s, "parameters.add", json!({"name": "d", "expression": "20 mm"}));
+        run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Profile"}));
+        run(&mut s, "sketch.circle.center", json!({"center": [0, 0], "radius": "d/2 + 2"}));
+        run(&mut s, "sketch.circle.center", json!({"center": [0, 0], "radius": "d/2"}));
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "sketch.create", json!({"plane": "XY", "name": "Path"}));
+        run(&mut s, "sketch.options", json!({"sketch_3d": true}));
+        let wire = run(&mut s, "sketch.line3d", json!({"points": [[0, 0, 0], [0, 0, 300]]}))["curves"][0].as_str().unwrap_or("w1").to_owned();
+        run(&mut s, "sketch.finish", json!({}));
+        run(&mut s, "solid.sweep", json!({"sketch": "Profile", "path_sketch": "Path", "path": [wire], "name": "Duct"}));
+        s
+    }
+
+    /// One goals trial point as the host loop runs it: a copy with its own stop flag, the
+    /// parameter changed, failed features read through the sweep's `rebuild_regression`, then the
+    /// placed world and the wire bodies. Returns the bodies sent, or why the point failed.
+    fn m0_point(mut trial: solidcraft_engine::Session, real: &solidcraft_engine::Session, name: &str, value: f64) -> Result<usize, String> {
+        let flag = trial.stop_token();
+        flag.within(|| trial.execute("parameters.change", &json!({"changes": {name: value}}))).map_err(|e| e.to_string())?;
+        if let Some(why) = real.rebuild_regression(&trial) {
+            return Err(why);
+        }
+        let world = crate::open_meshing::session_world(&trial);
+        let bodies: Vec<_> = world.bodies.iter().filter(|b| b.is_closed()).filter_map(|b| wire_body(b, &b.mesh(), 1)).collect();
+        if bodies.is_empty() { Err("no closed body".into()) } else { Ok(bodies.len()) }
+    }
+
+    /// Goals M0 (RESULTS-GOALS.md section 7): the rebuild of a trial copy runs on a worker while
+    /// the window thread keeps drawing, a failed rebuild is a failed point, and the copy's own
+    /// stop flag stops an in-flight rebuild. Prints the timings (run with --nocapture).
+    #[test]
+    fn goals_m0_worker_rebuilds_leave_the_window_thread_free_and_stop_with_their_own_flag() {
+        let mut h = crate::scenario::Harness::new();
+        h.frames(2);
+        for (label, real, name, values, bad) in
+            [("bracket", m0_bracket(), "t", [4.0, 6.0, 8.0, 10.0, 12.0], 0.0), ("duct", m0_duct(), "d", [12.0, 16.0, 20.0, 24.0, 28.0], -6.0)]
+        {
+            // The copy is made on the window thread (as `browser_links` does) and moved to the worker.
+            let t0 = Instant::now();
+            let copies: Vec<_> = values.iter().map(|_| real.scratch_with_own_stop()).collect();
+            let copy_ms = t0.elapsed().as_secs_f64() * 1e3 / values.len() as f64;
+            let (tx, rx) = mpsc::channel();
+            let started = Instant::now();
+            let worker = std::thread::spawn({
+                let real = real.scratch();
+                move || {
+                    for (trial, value) in copies.into_iter().zip(values) {
+                        let at = Instant::now();
+                        let result = m0_point(trial, &real, name, value);
+                        let _ = tx.send((value, at.elapsed().as_secs_f64() * 1e3, result));
+                    }
+                }
+            });
+            let (mut frames, mut worst, mut points) = (0, 0.0f64, Vec::new());
+            while points.len() < values.len() {
+                let at = Instant::now();
+                h.frames(1);
+                worst = worst.max(at.elapsed().as_secs_f64() * 1e3);
+                frames += 1;
+                while let Ok(p) = rx.try_recv() {
+                    points.push(p);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            worker.join().unwrap();
+            let total_ms = started.elapsed().as_secs_f64() * 1e3;
+            assert!(points.iter().all(|(_, _, r)| r.is_ok()), "{label}: {points:?}");
+            assert!(frames >= 3 && worst < 500.0, "{label}: the window thread kept drawing ({frames} frames, worst {worst:.0} ms)");
+            let each: Vec<String> = points.iter().map(|(v, ms, _)| format!("{v}: {ms:.0} ms")).collect();
+            println!(
+                "M0 {label}: scratch copy {copy_ms:.1} ms (window thread), rebuild+world+wire per point [{}], {frames} frames drawn meanwhile, worst frame {worst:.0} ms, total {total_ms:.0} ms",
+                each.join(", ")
+            );
+            // A rebuild that fails is a failed point, not a crash.
+            let failed = m0_point(real.scratch_with_own_stop(), &real, name, bad);
+            assert!(failed.is_err(), "{label} at {bad}: {failed:?}");
+            println!("M0 {label}: {name} = {bad} -> failed point: {}", failed.unwrap_err());
+        }
+        // With M0_BRACKET=<path to bracket.solidcraft>: time the demo bracket's own parameters too.
+        if let Ok(path) = std::env::var("M0_BRACKET") {
+            let mut real = solidcraft_engine::Session::default();
+            real.execute("doc.open", &json!({"path": path})).unwrap_or_else(|e| panic!("open {path}: {e}"));
+            let list = real.execute("parameters.list", &json!({})).unwrap_or_default();
+            let all: Vec<(String, f64)> = list["parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| Some((p["name"].as_str()?.to_owned(), p["value"].as_f64()?)))
+                .collect();
+            println!("M0 demo bracket: {} parameters", all.len());
+            for (name, value) in all.iter().take(4) {
+                for f in [0.8, 1.2] {
+                    let at = Instant::now();
+                    let r = m0_point(real.scratch_with_own_stop(), &real, name, value * f);
+                    println!("M0 demo bracket: {name} {value} -> {:.3}: {} ms, {r:?}", value * f, at.elapsed().as_millis());
+                }
+            }
+        }
+        // Tripping the copy's own flag ends an in-flight rebuild; the real design is untouched.
+        let real = m0_duct();
+        let mut trial = real.scratch_with_own_stop();
+        let flag = trial.stop_token();
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker = std::thread::spawn({
+            let (done, flag_in_worker, base) = (done.clone(), flag.clone(), real.scratch());
+            move || {
+                for i in 0..5000 {
+                    let d = if i % 2 == 0 { 16.0 } else { 24.0 };
+                    let changed = flag_in_worker.within(|| trial.execute("parameters.change", &json!({"changes": {"d": d}})));
+                    // A stopped kernel call is an error like any other: a failed feature, not an Err.
+                    if let Some(why) = changed.err().map(|e| e.to_string()).or_else(|| base.rebuild_regression(&trial)) {
+                        return (i, Some(why));
+                    }
+                    done.store(i + 1, std::sync::atomic::Ordering::SeqCst);
+                }
+                (5000, None)
+            }
+        });
+        while done.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let tripped = Instant::now();
+        flag.stop();
+        let (rebuilds, ended) = worker.join().unwrap();
+        let stop_ms = tripped.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "M0 stop: tripped after {} rebuilds, worker ended {stop_ms:.0} ms later: {rebuilds} rebuilds, {ended:?}",
+            done.load(std::sync::atomic::Ordering::SeqCst)
+        );
+        assert!(ended.is_some() && rebuilds < 5000, "the worker's rebuilds stopped: {rebuilds} {ended:?}");
+        assert!(!real.stop_token().is_stopped(), "the real design is not stopped");
     }
 
     /// The SDK's builders and this host's ui-intent must agree on every wire kind.

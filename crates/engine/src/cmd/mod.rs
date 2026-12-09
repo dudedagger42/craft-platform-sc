@@ -314,7 +314,7 @@ mod gears_tests;
 mod kernel_heal_tests;
 mod package_flatten;
 mod panels;
-mod parameter_sweep;
+pub(crate) mod parameter_sweep;
 mod parameters;
 mod plastic;
 mod print_face;
