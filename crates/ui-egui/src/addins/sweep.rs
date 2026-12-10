@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use craft_addin_host::craft_channel::design::Body;
 use craft_addin_host::craft_channel::goals as gw;
+use craft_addin_host::craft_channel::seek;
 use serde_json::{Value, json};
 use solidcraft_engine::Session;
 
@@ -45,6 +46,8 @@ pub(crate) struct Row {
     /// Why the point has no numbers (a failed feature, a refused solve).
     pub failure: Option<String>,
     pub seconds: f64,
+    /// How the value was chosen: a sweep point, an end of a seek's range, a secant or a bisection step.
+    pub step: gw::Step,
 }
 
 impl Row {
@@ -89,6 +92,11 @@ pub(crate) struct Sweep {
     pub status: String,
     /// Apply best was pressed: the design now has the parameter's best value.
     pub applied: bool,
+    /// A seek's search and the answer it ended with; the table marks each point's step.
+    seek: Option<seek::Seek>,
+    seek_goal: String,
+    pub outcome: Option<seek::Outcome>,
+    pending_step: gw::Step,
 }
 
 /// Whether `value` meets `goal`.
@@ -167,6 +175,10 @@ impl Sweep {
             fails: 0,
             status: "Planning the run...".into(),
             applied: false,
+            seek: None,
+            seek_goal: String::new(),
+            outcome: None,
+            pending_step: gw::Step::Sweep,
         }
     }
 
@@ -197,7 +209,7 @@ impl Sweep {
                     let unit = self.plan.as_ref().map(|p| p.unit.clone()).unwrap_or_default();
                     let evaluate = gw::Evaluate { run: self.run.clone(), index, value, expression: expression(value, &unit), bodies, show: None };
                     let ticket = port.request(gw::EVALUATE, serde_json::to_value(&evaluate).unwrap_or(Value::Null));
-                    self.status = format!("Solving point {} of {}...", index + 1, self.values.len());
+                    self.status = format!("Solving point {} of {}...", index + 1, self.of());
                     self.phase = Phase::Evaluating { ticket, index, value, started };
                 }
             },
@@ -211,6 +223,17 @@ impl Sweep {
         }
     }
 
+    /// The points the run will make at most (a seek: its evaluation cap).
+    fn of(&self) -> String {
+        match (&self.plan, &self.seek) {
+            (Some(p), Some(_)) => match &p.mode {
+                gw::Mode::Seek(s) => format!("at most {}", s.max_evals.unwrap_or(gw::DEFAULT_MAX_EVALS)),
+                _ => String::new(),
+            },
+            _ => self.values.len().to_string(),
+        }
+    }
+
     fn take_plan(&mut self, v: Value, port: &mut dyn Port) {
         let plan = serde_json::from_value::<gw::Plan>(v).map_err(|e| e.to_string()).and_then(|p| p.check().map(|()| p));
         let plan = match plan {
@@ -221,14 +244,25 @@ impl Sweep {
         self.values = match &plan.mode {
             gw::Mode::Sweep(s) => s.points(),
             gw::Mode::Values(v) => v.clone(),
-            gw::Mode::Seek(_) => {
-                self.plan = Some(plan);
-                return self.finish(
-                    port,
-                    gw::EndStatus::Failed,
-                    gw::StopReason::Failed,
-                    Some("Goal seek is not wired to the run yet: use a sweep.".into()),
-                );
+            gw::Mode::Seek(spec) => {
+                let started = seek::SeekParams::from_plan(&plan).map(|mut p| {
+                    // Flow: the grid is fixed for the run, so a bracket narrower than a cell is noise.
+                    if let (gw::Analysis::Flow, Some(cell), "mm") = (plan.analysis, plan.cell_mm, plan.unit.as_str()) {
+                        p.parameter_tol = p.parameter_tol.max(cell);
+                    }
+                    p
+                });
+                match started.and_then(seek::Seek::new) {
+                    Ok(sk) => {
+                        self.seek = Some(sk);
+                        self.seek_goal = spec.goal.clone();
+                        Vec::new()
+                    }
+                    Err(e) => {
+                        self.plan = Some(plan);
+                        return self.finish(port, gw::EndStatus::Failed, gw::StopReason::Failed, Some(e));
+                    }
+                }
             }
         };
         self.plan = Some(plan);
@@ -236,9 +270,17 @@ impl Sweep {
     }
 
     fn dispatch(&mut self, port: &mut dyn Port) {
-        let Some(&value) = self.values.get(self.rows.len()) else {
-            return self.finish(port, gw::EndStatus::Done, gw::StopReason::MaxEvals, None);
+        let (value, step) = match &self.seek {
+            Some(sk) => match sk.next() {
+                seek::Next::Evaluate { value, step } => (value, step),
+                seek::Next::Done(outcome) => return self.finish_seek(port, outcome),
+            },
+            None => match self.values.get(self.rows.len()) {
+                Some(v) => (*v, gw::Step::Sweep),
+                None => return self.finish(port, gw::EndStatus::Done, gw::StopReason::MaxEvals, None),
+            },
         };
+        self.pending_step = step;
         let index = self.rows.len() as u32;
         let (name, unit) = self.plan.as_ref().map(|p| (p.parameter.clone(), p.unit.clone())).unwrap_or_default();
         // The copies are made here, on the window thread (cheap), and moved to the worker.
@@ -255,8 +297,7 @@ impl Sweep {
         std::thread::spawn(move || {
             let _ = tx.send(build_with_retry(trial, spare, &base, &name, value, &unit));
         });
-        self.status =
-            format!("Rebuilding point {} of {} ({} = {})...", index + 1, self.values.len(), self.plan.as_ref().map_or("", |p| &p.parameter), expr);
+        self.status = format!("Rebuilding point {} of {} ({} = {})...", index + 1, self.of(), self.plan.as_ref().map_or("", |p| &p.parameter), expr);
         self.phase = Phase::Building { rx, trip, index, value, started: Instant::now() };
     }
 
@@ -266,7 +307,15 @@ impl Sweep {
         match result {
             Ok(r) if r.ok => {
                 self.fails = 0;
-                self.push_row(port, Row { index, value, values: r.values, failure: None, seconds: started.elapsed().as_secs_f64() });
+                let goal = r.values.get(&self.seek_goal).copied();
+                let step = self.pending_step;
+                self.push_row(port, Row { index, value, values: r.values, failure: None, seconds: started.elapsed().as_secs_f64(), step });
+                if let Some(sk) = self.seek.as_mut() {
+                    match goal {
+                        Some(g) => sk.report(g),
+                        None => sk.fail("the add-in's answer lacks the seek's goal"),
+                    }
+                }
                 self.phase = Phase::Idle;
             }
             Ok(r) => {
@@ -279,7 +328,27 @@ impl Sweep {
 
     fn record_failure(&mut self, port: &mut dyn Port, index: u32, value: f64, why: String, started: Instant) {
         self.fails += 1;
-        self.push_row(port, Row { index, value, values: BTreeMap::new(), failure: Some(why.clone()), seconds: started.elapsed().as_secs_f64() });
+        let step = self.pending_step;
+        self.push_row(
+            port,
+            Row { index, value, values: BTreeMap::new(), failure: Some(why.clone()), seconds: started.elapsed().as_secs_f64(), step },
+        );
+        if let Some(sk) = self.seek.as_mut() {
+            // In a seek a failed point ends the run with that point as the reason.
+            sk.fail(&why);
+            let at = expression(value, self.plan.as_ref().map_or("", |p| p.unit.as_str()));
+            let outcome = match sk.next() {
+                seek::Next::Done(o) => Some(o),
+                seek::Next::Evaluate { .. } => None,
+            };
+            self.outcome = outcome;
+            return self.finish(
+                port,
+                gw::EndStatus::Failed,
+                gw::StopReason::Failed,
+                Some(format!("{} = {at} failed: {why}", self.plan.as_ref().map_or("", |p| p.parameter.as_str()))),
+            );
+        }
         if self.fails >= MAX_FAILURES_IN_A_ROW {
             self.finish(
                 port,
@@ -299,7 +368,7 @@ impl Sweep {
             value: row.value,
             values: row.values.clone(),
             status: if row.ok() { gw::PointStatus::Ok } else { gw::PointStatus::Failed },
-            step: Some(gw::Step::Sweep),
+            step: Some(row.step),
             message: row.failure.clone(),
         };
         port.notify(gw::POINT, serde_json::to_value(&point).unwrap_or(Value::Null));
@@ -308,6 +377,9 @@ impl Sweep {
 
     /// The best satisfying point: every goal met, the first goal's number nearest its target.
     pub fn best(&self) -> Option<&Row> {
+        if let Some(p) = self.outcome.as_ref().and_then(|o| o.best) {
+            return self.rows.iter().find(|r| r.ok() && r.value == p.value);
+        }
         let plan = self.plan.as_ref()?;
         let first = plan.goals.first()?;
         self.rows.iter().filter(|r| r.ok() && plan.goals.iter().all(|g| r.values.get(&g.id).is_some_and(|v| satisfied(g, *v)))).min_by(|a, b| {
@@ -316,12 +388,20 @@ impl Sweep {
         })
     }
 
+    /// A seek is over: its answer, with the words of the seek itself.
+    fn finish_seek(&mut self, port: &mut dyn Port, outcome: seek::Outcome) {
+        let (reason, message) = (outcome.reason, outcome.message.clone());
+        self.outcome = Some(outcome);
+        self.finish(port, gw::EndStatus::Done, reason, Some(message));
+    }
+
     fn finish(&mut self, port: &mut dyn Port, status: gw::EndStatus, reason: gw::StopReason, message: Option<String>) {
         let best = self.best().map(|r| gw::Best { index: r.index, value: r.value, values: r.values.clone() });
         let end = gw::End { run: self.run.clone(), status, reason, best, message: message.clone() };
         port.notify(gw::END, serde_json::to_value(&end).unwrap_or(Value::Null));
         self.status = match (status, &message) {
-            (gw::EndStatus::Done, _) => format!("Done: {} points.", self.rows.len()),
+            (gw::EndStatus::Done, Some(m)) => format!("Done after {} points: {m}", self.rows.len()),
+            (gw::EndStatus::Done, None) => format!("Done: {} points.", self.rows.len()),
             (gw::EndStatus::Stopped, _) => format!("Stopped after {} points.", self.rows.len()),
             (gw::EndStatus::Interrupted, Some(m)) => format!("The add-in stopped: {m}"),
             (_, Some(m)) => format!("Ended: {m}"),
@@ -367,7 +447,28 @@ impl Sweep {
         }
         let plan = self.plan.as_ref().ok_or("There is no plan.")?;
         let best = self.best().ok_or("No point met the goal.")?;
+        if let Some(o) = &self.outcome {
+            let met = plan.goals.iter().find(|g| g.id == self.seek_goal).is_some_and(|g| best.values.get(&g.id).is_some_and(|v| satisfied(g, *v)));
+            let usable = match o.verdict {
+                seek::Verdict::Found | seek::Verdict::WholeRange => true,
+                seek::Verdict::Incomplete => met,
+                seek::Verdict::NotReachable => false,
+            };
+            if !usable {
+                return Err(o.message.clone());
+            }
+        }
         Ok((plan.parameter.clone(), expression(best.value, &plan.unit)))
+    }
+}
+
+/// A step's word in the table.
+fn step_name(step: gw::Step) -> &'static str {
+    match step {
+        gw::Step::Sweep => "sweep",
+        gw::Step::End => "end",
+        gw::Step::Secant => "secant",
+        gw::Step::Bisection => "bisection",
     }
 }
 
@@ -386,13 +487,13 @@ pub(crate) fn csv(sw: &Sweep) -> String {
     for g in &plan.goals {
         out.push_str(&format!(",{}", g.id));
     }
-    out.push_str(",status\n");
+    out.push_str(",step,status\n");
     for r in &sw.rows {
         out.push_str(&format!("{},{}", r.index + 1, r.value));
         for g in &plan.goals {
             out.push_str(&r.values.get(&g.id).map_or(",".to_owned(), |v| format!(",{v}")));
         }
-        out.push_str(&format!(",{}\n", r.failure.as_deref().unwrap_or("ok").replace(',', ";")));
+        out.push_str(&format!(",{},{}\n", step_name(r.step), r.failure.as_deref().unwrap_or("ok").replace(',', ";")));
     }
     out
 }
@@ -442,7 +543,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, sw: &Sweep) -> PanelAction {
     let Some(plan) = &sw.plan else { return act };
     let best = sw.best().map(|r| r.index);
     ui.horizontal_top(|ui| {
-        egui::Grid::new("goals-table").striped(true).num_columns(plan.goals.len() + 3).show(ui, |ui| {
+        egui::Grid::new("goals-table").striped(true).num_columns(plan.goals.len() + 4).show(ui, |ui| {
             ui.strong("#");
             ui.strong(format!("{} ({})", plan.parameter, plan.unit));
             for g in &plan.goals {
@@ -453,6 +554,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, sw: &Sweep) -> PanelAction {
                 };
                 ui.strong(format!("{:?} {rel} {} {}", g.output, g.target, g.unit));
             }
+            ui.strong("step");
             ui.strong("");
             ui.end_row();
             for r in &sw.rows {
@@ -467,6 +569,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, sw: &Sweep) -> PanelAction {
                         (None, None) => ui.label("-"),
                     };
                 }
+                ui.label(step_name(r.step));
                 ui.label(r.failure.as_deref().unwrap_or(if met { "met" } else { "not met" }));
                 ui.end_row();
             }
@@ -491,6 +594,8 @@ fn chart(ui: &mut egui::Ui, plan: &gw::Plan, rows: &[Row], best: Option<u32>) {
         p.text(rect.center(), egui::Align2::CENTER_CENTER, "no points yet", egui::FontId::proportional(12.0), ui.visuals().weak_text_color());
         return;
     }
+    let mut pts = pts;
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (x0, x1) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| (a.min(q.0), b.max(q.0)));
     let (y0, y1) = pts.iter().fold((1.0_f64, 1.0_f64), |(a, b), q| (a.min(q.2), b.max(q.2)));
     let (y0, y1) = (y0 - 0.1 * (y1 - y0).max(0.2), y1 + 0.1 * (y1 - y0).max(0.2));
@@ -737,7 +842,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_goal_is_met_by_its_relation_and_a_seek_plan_is_refused_for_now() {
+    fn a_goal_is_met_by_its_relation() {
         let goal = |relation, target| gw::Goal {
             id: "g1".into(),
             output: gw::Output::Mass,
@@ -751,13 +856,94 @@ pub(crate) mod tests {
         assert!(satisfied(&goal(gw::Relation::Greater, 10.0), 10.1) && !satisfied(&goal(gw::Relation::Greater, 10.0), 9.0));
         assert!(satisfied(&goal(gw::Relation::Equal, 100.0), 101.5) && !satisfied(&goal(gw::Relation::Equal, 100.0), 103.0));
         assert!(satisfied(&gw::Goal { abs_tolerance: Some(0.5), ..goal(gw::Relation::Equal, 0.0) }, 0.4), "target 0 uses the absolute floor");
-        let real = bracket();
-        let seek = json!({"seek": {"goal": "g1", "lo": 4.0, "hi": 12.0}});
-        let mut port = Fake { plan: plan(seek), ..Fake::default() };
-        let mut sw = Sweep::start("field", "g-1", real.scratch(), mark(&real), &mut port);
-        drive(&mut sw, &mut port, &real);
-        assert_eq!(sw.end.unwrap().status, gw::EndStatus::Failed);
         assert_eq!(expression(2.5, "mm"), "2.5 mm");
         assert_eq!(expression(3.0, ""), "3");
+    }
+
+    fn seek_plan(lo: f64, hi: f64, target: f64) -> Value {
+        let mut p = plan(json!({"seek": {"goal": "g1", "lo": lo, "hi": hi, "max_evals": 12, "tolerance_pct": 1.0}}));
+        p["goals"][0]["target"] = json!(target);
+        p
+    }
+
+    fn run(plan: Value) -> (Sweep, Fake, Session) {
+        let real = bracket();
+        let mut port = Fake::new(plan);
+        let mut sw = Sweep::start("field", "g-1", real.scratch(), mark(&real), &mut port);
+        drive(&mut sw, &mut port, &real);
+        (sw, port, real)
+    }
+
+    #[test]
+    fn a_seek_finds_the_boundary_in_few_evaluations_and_applies_it_as_one_change() {
+        // The part's volume is 4400 t - 40 t^2 (mm3): 22000 mm3 is met at t = 5.19.
+        let (sw, port, real) = run(seek_plan(4.0, 12.0, 22000.0));
+        let end = sw.end.clone().unwrap();
+        assert_eq!((end.status, end.reason), (gw::EndStatus::Done, gw::StopReason::Tolerance), "{:?}", end.message);
+        assert!(sw.rows.len() <= 12 && sw.rows.len() >= 3, "{} evaluations", sw.rows.len());
+        // Both ends first, then secant or bisection steps; the table says which.
+        let steps: Vec<_> = sw.rows.iter().map(|r| r.step).collect();
+        assert_eq!(&steps[..2], [gw::Step::End, gw::Step::End]);
+        assert!(steps[2..].iter().all(|s| matches!(s, gw::Step::Secant | gw::Step::Bisection)), "{steps:?}");
+        assert_eq!(port.sent.iter().filter(|(m, _)| m == "goals.evaluate").count(), sw.rows.len());
+        let best = sw.best().unwrap();
+        assert!(best.values["g1"] < 22000.0 && best.value > 5.0 && best.value < 5.2, "{best:?}");
+        assert_eq!(end.best.as_ref().map(|b| b.value), Some(best.value));
+        let (name, expr) = sw.apply_best().unwrap();
+        assert_eq!(name, "t");
+        assert!(expr.ends_with(" mm"), "{expr}");
+        // The design is as it was until Apply best is pressed.
+        assert_eq!(real.doc.param("t").map(|p| p.expr.clone()).as_deref(), Some("8 mm"));
+    }
+
+    #[test]
+    fn a_seek_that_cannot_reach_its_goal_says_so_and_offers_nothing_to_apply() {
+        // 10000 mm3 is below the part's volume at both ends (16960 at t = 4): not reachable.
+        let (sw, _, _) = run(seek_plan(4.0, 12.0, 10000.0));
+        let end = sw.end.clone().unwrap();
+        assert_eq!(end.status, gw::EndStatus::Done);
+        assert_eq!(sw.rows.len(), 2, "only the two ends were solved");
+        assert!(sw.outcome.as_ref().is_some_and(|o| o.verdict == seek::Verdict::NotReachable));
+        assert!(sw.apply_best().unwrap_err().contains("reach"), "{:?}", sw.apply_best());
+        // Both ends meeting the goal: satisfied over the whole range, the `prefer` end is the answer.
+        let (sw, _, _) = run(seek_plan(4.0, 5.0, 22000.0));
+        assert!(sw.outcome.as_ref().is_some_and(|o| o.verdict == seek::Verdict::WholeRange));
+        assert_eq!(sw.rows.len(), 2);
+        assert_eq!(sw.apply_best(), Ok(("t".to_owned(), "4 mm".to_owned())));
+    }
+
+    #[test]
+    fn a_point_that_fails_ends_a_seek_with_that_point_as_the_reason() {
+        // t = 0 does not rebuild: the first evaluation, the low end.
+        let (sw, port, _) = run(seek_plan(0.0, 12.0, 22000.0));
+        let end = sw.end.clone().unwrap();
+        assert_eq!((end.status, end.reason), (gw::EndStatus::Failed, gw::StopReason::Failed));
+        assert!(end.message.as_deref().is_some_and(|m| m.contains("t = 0 mm failed")), "{:?}", end.message);
+        assert_eq!((sw.rows.len(), port.sent.iter().filter(|(m, _)| m == "goals.evaluate").count()), (1, 0));
+        assert!(sw.apply_best().is_err());
+    }
+
+    #[test]
+    fn stop_ends_a_seek_midway_and_a_noisy_flow_seek_clamps_its_tolerance_to_a_cell() {
+        let real = bracket();
+        let mut port = Fake { plan: seek_plan(4.0, 12.0, 22000.0), hold_from: Some(2), ..Fake::default() };
+        let mut sw = Sweep::start("field", "g-1", real.scratch(), mark(&real), &mut port);
+        let until = Instant::now() + Duration::from_secs(120);
+        while port.sent.iter().filter(|(m, _)| m == "goals.evaluate").count() < 3 && Instant::now() < until {
+            sw.pump(&mut port, mark(&real));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        sw.stop(&mut port);
+        let end = sw.end.clone().unwrap();
+        assert_eq!((sw.rows.len(), end.status, end.reason), (2, gw::EndStatus::Stopped, gw::StopReason::Stopped));
+        assert_eq!(port.cancelled.len(), 1);
+        // Flow: the grid is fixed for the run, so the bracket is never narrowed below one cell.
+        let mut flow = seek_plan(4.0, 12.0, 22000.0);
+        flow["analysis"] = json!("flow");
+        flow["cell_mm"] = json!(3.0);
+        let (sw, _, _) = run(flow);
+        let widths: Vec<f64> = sw.rows.iter().map(|r| r.value).collect();
+        assert!(sw.rows.len() <= 6, "a 3 mm cell on an 8 mm range stops the search early: {widths:?}");
+        assert_eq!(sw.end.unwrap().status, gw::EndStatus::Done);
     }
 }
