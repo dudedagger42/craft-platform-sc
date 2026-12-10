@@ -183,7 +183,7 @@ struct Field {
 struct Sent {
     bodies: Vec<(String, u64, Arc<solidcraft_engine::geom::Mesh>)>,
     path: Option<String>,
-    selection: Option<Vec<FacePick>>,
+    selection: Option<(Vec<FacePick>, Vec<design::PointPick>)>,
     next_revision: u64,
 }
 
@@ -782,7 +782,7 @@ fn sync_design(session: &solidcraft_engine::Session, running: &mut Running) {
     if !same {
         let mut sent = Vec::new();
         let mut bodies = Vec::new();
-        for (b, mesh) in shown.iter().zip(meshes) {
+        for (b, mesh) in shown.iter().zip(meshes.iter().cloned()) {
             let kept = running.sent.bodies.iter().find(|(name, _, m)| *name == b.name && Arc::ptr_eq(m, &mesh)).map(|(_, r, _)| *r);
             let revision = kept.unwrap_or_else(|| {
                 running.sent.next_revision += 1;
@@ -797,18 +797,66 @@ fn sync_design(session: &solidcraft_engine::Session, running: &mut Running) {
         running.sent.path = session.path.clone();
         let _ = process.conn.notify(design::BODIES, &design::Bodies { path: session.path.clone(), bodies });
     }
-    let faces: Vec<FacePick> = session
-        .selection
-        .iter()
-        .filter_map(|s| match s {
-            solidcraft_engine::Sel::Face { body, index, .. } => Some(FacePick { body: body.clone(), face: u32::try_from(*index).ok()? }),
-            _ => None,
-        })
-        .collect();
-    if running.sent.selection.as_ref() != Some(&faces) {
-        let _ = process.conn.notify(design::SELECTION, &design::Selection { faces: faces.clone(), points: Vec::new() });
-        running.sent.selection = Some(faces);
+    let mut faces: Vec<FacePick> = Vec::new();
+    let mut points: Vec<design::PointPick> = Vec::new();
+    for s in &session.selection {
+        if let solidcraft_engine::Sel::Face { body, index, point } = s {
+            let Ok(face) = u32::try_from(*index) else { continue };
+            faces.push(FacePick { body: body.clone(), face });
+            // A picked face also gives the point it was picked at, with the surface's outward
+            // normal there: where a streamline can start (design 0.2 `selection.points`).
+            if let Some(mesh) = shown.iter().zip(&meshes).find(|(b, _)| b.name == *body).map(|(_, m)| m) {
+                points.extend(pick_point(body, face, mesh, [point.x, point.y, point.z]).into_iter().take(points_left(&points)));
+            }
+        }
     }
+    let now = (faces, points);
+    if running.sent.selection.as_ref() != Some(&now) {
+        let _ = process.conn.notify(design::SELECTION, &design::Selection { faces: now.0.clone(), points: now.1.clone() });
+        running.sent.selection = Some(now);
+    }
+}
+
+/// Room left in `selection.points` (the channel caps it).
+fn points_left(points: &[design::PointPick]) -> usize {
+    design::MAX_POINTS.saturating_sub(points.len())
+}
+
+/// The point picked on `face` of a body, with the outward normal of the triangle of that face
+/// nearest to it (its vertex normals averaged, else its winding).
+fn pick_point(body: &str, face: u32, mesh: &solidcraft_engine::geom::Mesh, at: [f64; 3]) -> Option<design::PointPick> {
+    let d2 = |p: [f64; 3]| (p[0] - at[0]).powi(2) + (p[1] - at[1]).powi(2) + (p[2] - at[2]).powi(2);
+    let (t, _) = mesh
+        .triangles
+        .iter()
+        .enumerate()
+        .filter(|(t, _)| mesh.tri_face.get(*t) == Some(&face))
+        .map(|(t, tri)| {
+            let c = tri.map(|i| mesh.positions.get(i as usize).map_or([f64::NAN; 3], |p| [p.x, p.y, p.z]));
+            (t, d2([(c[0][0] + c[1][0] + c[2][0]) / 3.0, (c[0][1] + c[1][1] + c[2][1]) / 3.0, (c[0][2] + c[1][2] + c[2][2]) / 3.0]))
+        })
+        .filter(|(_, d)| d.is_finite())
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let tri = mesh.triangles.get(t)?;
+    let vertex = |i: u32| mesh.positions.get(i as usize).map(|p| [p.x, p.y, p.z]);
+    let [a, b, c] = [vertex(tri[0])?, vertex(tri[1])?, vertex(tri[2])?];
+    let mut n = if mesh.normals.len() == mesh.positions.len() {
+        let mut n = [0.0; 3];
+        for i in tri {
+            let v = mesh.normals.get(*i as usize)?;
+            n = [n[0] + v.x, n[1] + v.y, n[2] + v.z];
+        }
+        n
+    } else {
+        let (u, v) = ([b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]);
+        [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    };
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if !(len > 1e-12) {
+        return None;
+    }
+    n = [n[0] / len, n[1] / len, n[2] / len];
+    Some(design::PointPick { body: body.to_owned(), face: Some(face), position: at, normal: n })
 }
 
 /// The add-in's result shown on a body, only while its workspace is open.
@@ -1372,6 +1420,72 @@ mod tests {
         h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 20, "body_name": "Block"})).unwrap();
         h.frames(2);
         (h, root)
+    }
+
+    /// M4 (host): a picked face gives the add-in a point with the surface's outward normal, and a
+    /// set seeded from it (lines leaving 1.5 mm off the face, arrows on it) is drawn. Writes
+    /// shots/74-m4-picked-seeds.png when `$SOLIDCRAFT_SCENARIO_SHOTS` is set.
+    #[test]
+    fn a_picked_face_gives_a_point_and_normal_that_seed_lines_and_arrows() {
+        let (mut h, root) = harness_with_block();
+        workspace::enter(&mut h.app, "addin:field/study").unwrap();
+        let st = crate::open_meshing::session_world(&h.app.session);
+        let block = st.bodies.iter().find(|b| b.name == "Block").unwrap();
+        let mesh = block.mesh();
+        // The top face is the one whose points are at z = 20: pick the triangle faces by position.
+        let top = (0..mesh.triangles.len())
+            .find(|t| mesh.triangles[*t].iter().all(|i| (mesh.positions[*i as usize].z - 20.0).abs() < 1e-9))
+            .map(|t| mesh.tri_face[t])
+            .expect("a top face");
+        let pick = pick_point("Block", top, &mesh, [20.0, 10.0, 20.0]).unwrap();
+        assert_eq!((pick.body.as_str(), pick.face, pick.position), ("Block", Some(top), [20.0, 10.0, 20.0]));
+        assert!(pick.normal[2] > 0.99 && pick.normal[0].abs() < 1e-9, "outward normal of the top: {:?}", pick.normal);
+        assert_eq!(design::Selection { faces: Vec::new(), points: vec![pick.clone()] }.check(), Ok(()));
+        // An unknown face is no pick.
+        assert!(pick_point("Block", 99, &mesh, [0.0; 3]).is_none());
+        // Seeded the way the add-in does: along +normal for a free-stream body, in a fan downstream.
+        let lines: Vec<(Vec<[f64; 3]>, Vec<Option<f64>>)> = (0..9)
+            .map(|k| {
+                let spread = (k as f64 - 4.0) * 1.6;
+                let p: Vec<[f64; 3]> = (0..=30)
+                    .map(|i| {
+                        let t = i as f64;
+                        [
+                            pick.position[0] - 15.0 + t,
+                            pick.position[1] + spread * t / 30.0,
+                            pick.position[2] + 1.5 * pick.normal[2] + 0.12 * t * (1.0 - 0.8 * (t / 30.0)),
+                        ]
+                    })
+                    .collect();
+                (p, (0..=30).map(|i| Some(2.0 + 7.0 * f64::from(i) / 30.0)).collect())
+            })
+            .collect();
+        show(&mut h, "field", overlay::tests::set_json("streamlines", "Block", 3, &lines, "shared"), 3);
+        let arrows: Vec<f64> = (0..30).flat_map(|i| [4.0 + (i % 10) as f64 * 3.5, 4.0 + (i / 10) as f64 * 6.0, 20.0]).collect();
+        let dirs: Vec<f64> = (0..30).flat_map(|i| [1.0 + (i % 10) as f64 * 0.3, 0.0, 0.0]).collect();
+        let mut vectors = overlay::tests::set_json("vectors", "Block", 3, &[], "shared");
+        vectors["glyphs"] = json!([{"shape": "arrow", "positions": arrows, "directions": dirs, "scale": 2.0,
+            "fields": [{"name": "speed", "values": (0..30).map(|i| Some(1.0 + (i % 10) as f64 * 0.8)).collect::<Vec<_>>()}]}]);
+        show(&mut h, "field", vectors, 3);
+        h.frames(3);
+        let (low, high, middle, _) = drawn(&h);
+        assert!(low + high + middle > 0, "lines and arrows are in the scene");
+        assert_eq!(h.app.addins.overlays.len(), 2);
+        if let Some(dir) = solidcraft_engine::geom::env::var("SCENARIO_SHOTS") {
+            if solidcraft_engine::capture::installed().is_none() {
+                solidcraft_engine::capture::install(Arc::new(|scene, cam, w, h| {
+                    let (rgba, renderer) = solidcraft_gpu::env::headless_rgba(scene, cam, w, h)?;
+                    Ok(solidcraft_engine::capture::Picture { rgba, renderer })
+                }));
+            }
+            h.call("ui.camera", json!({"yaw": 0.7, "pitch": 0.55, "fit": true}));
+            h.frames(2);
+            let path = std::path::Path::new(&dir).join("74-m4-picked-seeds.png");
+            let r = h.call("ui.render", json!({"path": path.to_string_lossy(), "width": 1000, "height": 700}));
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        let _ = workspace::leave_best_effort(&mut h.app);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// M2: an add-in's lines arrive as colour runs (the ramp's ends for the ends of the field),
