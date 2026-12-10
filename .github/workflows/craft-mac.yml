@@ -58,7 +58,7 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: SolidCraft add-in host tests
-        run: cargo test --locked -p solidcraft-ui-egui --features addins --lib addins::
+        run: "cargo test --locked -p solidcraft-ui-egui --features addins --lib addins::"
 
       - name: Build SolidCraft (release, addins feature)
         run: >
