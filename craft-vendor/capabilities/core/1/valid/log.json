@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "core.log", "params": {"level": "info", "message": "solver: 41,220 unknowns"}}

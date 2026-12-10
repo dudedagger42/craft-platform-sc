@@ -1,0 +1,1 @@
+{"kind": "response", "id": 22, "error": {"class": "refusal", "code": "fieldcraft.stress.too_large", "message": "The model needs more than 6,000,000 unknowns.", "remedy": {"action": "open_standalone"}}}

@@ -1,0 +1,1 @@
+{"run": "g-0007", "analysis": "stress", "parameter": "arm_t", "unit": "mm", "mode": {"seek": {"goal": "g1", "lo": 4, "hi": 20, "prefer": "min", "max_evals": 12, "tolerance_pct": 2.0, "abs_tolerance": 0.5, "parameter_tol": 0.05}}, "goals": [{"id": "g1", "output": "max_von_mises", "relation": "<", "target": 100, "unit": "MPa", "tolerance_pct": 2.0, "abs_tolerance": 0.5}]}

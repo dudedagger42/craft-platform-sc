@@ -1,0 +1,29 @@
+[advisories]
+unmaintained = "all"
+yanked = "warn"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+# craft-transport is the one crate with OS FFI and so the only user of these direct dependencies; the
+# versions are the 0.x series current when this crate was written (windows-sys 0.61.2, libc 0.2.191, getrandom 0.3.4);
+# newer windows-sys (0.101) and getrandom (0.4) exist and can be taken later without code changes beyond renames.
+# - windows-sys 0.61: raw bindings for named pipes, security descriptors and overlapped I/O (Windows only).
+# - libc 0.2: getsockopt(SO_PEERCRED), getpeereid, poll, geteuid (Unix only). std has no stable peer-credential API.
+# - getrandom 0.3: the OS generator for the 128-bit endpoint name (not built for wasm32).
+# Any new direct use of these crates outside craft-transport needs the same review.
+
+# craft-verify (trust checks) adds:
+# - sha2 0.10 (RustCrypto): streamed SHA-256 for file pins and the pin digest.
+# - ed25519-dalek 2 (dalek-cryptography): detached publisher signatures; verify_strict is used. It brings curve25519-dalek,
+#   signature, zeroize and subtle. Chosen as the de-facto Rust ed25519 implementation, audited and pure Rust.
+# - tempfile 3 (dev only).
+# - windows-sys also gains the WinTrust, Cryptography (+Catalog, Sip) and Authorization features for Authenticode and DACL
+#   reads; libc is used there for geteuid. macOS code-signing calls go straight to Security.framework with no extra crate.

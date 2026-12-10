@@ -1,0 +1,19 @@
+[package]
+name = "craft-addin-testkit"
+description = "Fake host, conformance runner and sample add-ins for the Craft channel."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+craft-channel.workspace = true
+craft-addin.workspace = true
+craft-addin-host = { workspace = true, features = ["testkit"] }
+craft-stdout.workspace = true
+craft-transport.workspace = true
+getrandom = "0.3"
+serde_json.workspace = true
+
+[lints]
+workspace = true

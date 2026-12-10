@@ -1,0 +1,1 @@
+{"run": "g", "analysis": "stress", "parameter": "p", "unit": "mm", "mode": {"values": [1]}, "goals": [{"id": "g1", "output": "frobnication", "relation": "<", "target": 1, "unit": "x"}]}

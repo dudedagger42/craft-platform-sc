@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "overlay.show", "params": {"id": "v", "body": "Pod", "revision": 4, "title": "V", "fields": [], "color_by": "speed", "legend": "own", "glyphs": [{"shape": "arrow", "positions": [0, 0, 0], "directions": [1, 0, 0], "scale": "auto"}]}}

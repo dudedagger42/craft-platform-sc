@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "goals.parameters", "params": {"parameters": [{"name": "arm_t", "expression": "8", "value": 8, "unit": "mm", "source": "user"}, {"name": "d3", "expression": "8 mm", "value": 8, "unit": "mm", "source": "feature"}]}}

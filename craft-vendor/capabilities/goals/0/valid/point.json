@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "goals.point", "params": {"run": "g-0007", "index": 2, "value": 9.5, "values": {"g1": 97.2}, "status": "ok", "step": "secant"}}

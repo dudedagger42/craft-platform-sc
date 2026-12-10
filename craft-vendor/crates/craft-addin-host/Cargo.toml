@@ -1,0 +1,26 @@
+[package]
+name = "craft-addin-host"
+description = "Host side of the Craft channel: starts and supervises add-in processes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+craft-channel.workspace = true
+craft-transport.workspace = true
+craft-verify.workspace = true
+getrandom = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+# Test hooks (the endpoint observer). Never on in a shipped host.
+testkit = []
+
+[dev-dependencies]
+tempfile = "3"
+ed25519-dalek = "2"
+
+[lints]
+workspace = true

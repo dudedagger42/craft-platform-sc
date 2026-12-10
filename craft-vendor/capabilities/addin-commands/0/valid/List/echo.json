@@ -1,0 +1,1 @@
+{"commands": [{"name": "slow", "title": "Slow count", "params": {"type": "object"}, "cancellable": true}]}

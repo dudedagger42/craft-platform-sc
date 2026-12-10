@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "craft:capability/values/0",
+  "title": "values@0 (draft)",
+  "description": "A value per position of a body's mesh (the revision design.bodies sent), coloured on the body in the host's view on its analysis ramp from low to high. Draft: major 0 is not frozen.",
+  "x-craft": { "capability": "values", "major": 0, "minor": 1 },
+  "oneOf": [{ "$ref": "#/$defs/ShowNotify" }, { "$ref": "#/$defs/ClearNotify" }],
+  "$defs": {
+    "ShowNotify": {
+      "type": "object",
+      "required": ["kind", "method", "params"],
+      "properties": {
+        "kind": { "const": "notify" },
+        "method": { "const": "values.show" },
+        "params": {
+          "type": "object",
+          "required": ["body", "revision", "title", "unit", "low", "high", "values"],
+          "properties": {
+            "body": { "type": "string" },
+            "revision": { "type": "integer", "minimum": 0 },
+            "title": { "type": "string" },
+            "unit": { "type": "string" },
+            "low": { "type": "number" },
+            "high": { "type": "number" },
+            "values": { "type": "array", "items": { "type": ["number", "null"] } }
+          }
+        }
+      }
+    },
+    "ClearNotify": {
+      "type": "object",
+      "required": ["kind", "method"],
+      "properties": { "kind": { "const": "notify" }, "method": { "const": "values.clear" }, "params": { "type": "object" } }
+    }
+  }
+}

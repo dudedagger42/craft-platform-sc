@@ -1,0 +1,1 @@
+{"kind": "request", "id": 7, "method": "ui.intent", "params": {"module": "echo.panel", "instance": 1, "seq": 3, "node": "echo.panel/text", "act": {"set": {"text": "hi"}}, "phase": "commit"}}

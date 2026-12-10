@@ -1,0 +1,1 @@
+{"kind": "response", "id": 21, "error": {"class": "refusal", "code": "fieldcraft.stress.no_support", "message": "Nothing holds the part: add a fixed face.", "remedy": {"action": "change_input", "what": "supports"}}}

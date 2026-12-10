@@ -1,0 +1,26 @@
+[package]
+name = "fieldcraft-addin"
+description = "FieldCraft as a Craft add-in: quick stress and airflow checks inside SolidCraft (private trial)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The Craft add-in SDK (vendored in the repository root: craft-vendor/).
+craft-addin = { path = "../../../../craft-vendor/crates/craft-addin" }
+fieldcraft-model = { workspace = true }
+fieldcraft-mesh = { workspace = true }
+fieldcraft-fem = { workspace = true }
+fieldcraft-fcm = { workspace = true }
+fieldcraft-fcm-step = { workspace = true }
+fieldcraft-solver = { workspace = true }
+fieldcraft-parallel = { workspace = true }
+fieldcraft-lbm = { workspace = true }
+fieldcraft-lbm-gpu = { workspace = true }
+fieldcraft-render = { workspace = true }
+fieldcraft-io = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,1 @@
+{"kind": "response", "id": 11, "error": {"class": "block", "code": "core.missing_capability", "message": "This add-in needs mesh@1.2 (serves mesh@1.1) from this SolidCraft.", "remedy": {"action": "update_host"}}}

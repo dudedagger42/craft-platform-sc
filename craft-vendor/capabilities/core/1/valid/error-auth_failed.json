@@ -1,0 +1,1 @@
+{"kind": "response", "id": 3, "error": {"class": "refusal", "code": "core.auth_failed", "message": "The add-in did not prove it was started by SolidCraft.", "remedy": {"action": "restart_addin"}, "detail": "the proof did not match"}}

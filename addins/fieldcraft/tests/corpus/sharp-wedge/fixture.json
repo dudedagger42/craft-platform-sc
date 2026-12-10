@@ -1,0 +1,116 @@
+{
+  "note": "The corpus part's accepted results, written by `cargo xtask corpus --bless` (docs/meshing/corpus.md). A stage whose outcome changes, or a value outside its band, fails the corpus run and CI's heavy job. `platforms` lists what each platform blessed measured differently.",
+  "platforms": {
+    "linux-x86_64": {
+      "stages": {},
+      "values": {}
+    },
+    "macos-aarch64": {
+      "stages": {},
+      "values": {}
+    }
+  },
+  "stages": {
+    "boundary": "ok",
+    "build": "ok",
+    "cdt": "ok",
+    "hex": "ok: extrude",
+    "octree": "no: limit reached",
+    "quality": "ok",
+    "surface": "ok"
+  },
+  "values": {
+    "boundary.feature_edges": {
+      "band": 0,
+      "value": 237
+    },
+    "boundary.genus": {
+      "band": 0,
+      "value": 0
+    },
+    "boundary.shells": {
+      "band": 0,
+      "value": 1
+    },
+    "boundary.vertices": {
+      "band": 0,
+      "value": 509
+    },
+    "build.bodies": {
+      "band": 0,
+      "value": 1
+    },
+    "build.faces": {
+      "band": 0,
+      "value": 5
+    },
+    "build.triangles": {
+      "band": 0,
+      "value": 1014
+    },
+    "cdt.cavities": {
+      "band": 0,
+      "value": 0
+    },
+    "cdt.flat": {
+      "band": 0,
+      "value": 0
+    },
+    "cdt.steiner": {
+      "band": 0,
+      "value": 13
+    },
+    "cdt.tets": {
+      "band": 0,
+      "value": 1266
+    },
+    "hex.elements": {
+      "band": 0,
+      "value": 1674
+    },
+    "hex.hex20_min_sj": {
+      "band": 1.9439358051710983e-11,
+      "value": 0.018439358051710982
+    },
+    "hex.hex8_min_sj": {
+      "band": 1.943935805171005e-11,
+      "value": 0.01843935805171005
+    },
+    "quality.max_dihedral_deg": {
+      "band": 1.7611170579652924e-7,
+      "value": 176.11070579652923
+    },
+    "quality.min_dihedral_deg": {
+      "band": 2.863405226110415e-9,
+      "value": 2.8624052261104147
+    },
+    "quality.min_radius_ratio": {
+      "band": 5.87192476502018e-12,
+      "value": 0.00487192476502018
+    },
+    "quality.slivers": {
+      "band": 0,
+      "value": 857
+    },
+    "quality.slivers_cdt": {
+      "band": 0,
+      "value": 139
+    },
+    "quality.tets": {
+      "band": 0,
+      "value": 26658
+    },
+    "surface.enclosed_mm3": {
+      "band": 3.200001e-6,
+      "value": 3200.0
+    },
+    "surface.enclosed_vs_exact": {
+      "band": 1e-9,
+      "value": 0.0
+    },
+    "surface.solidcraft_mm3": {
+      "band": 3.200001e-6,
+      "value": 3200.0
+    }
+  }
+}

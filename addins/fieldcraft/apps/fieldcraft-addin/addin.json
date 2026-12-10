@@ -1,0 +1,271 @@
+{
+  "id": "fieldcraft",
+  "name": "FieldCraft",
+  "version": "0.10.0",
+  "description": "A FieldCraft workspace: quick stress and airflow checks on a body. Open in FieldCraft for the rest.",
+  "icon": "icon.png",
+  "platforms": [
+    {
+      "os": "windows",
+      "arch": "x86_64",
+      "executable": "bin/fieldcraft-addin.exe"
+    }
+  ],
+  "blocks": [
+    {
+      "os": "windows",
+      "arch": "aarch64",
+      "reason": "FieldCraft has no Windows on ARM build yet."
+    },
+    {
+      "os": "windows",
+      "arch": "x86",
+      "reason": "FieldCraft has no 32-bit Windows build."
+    },
+    {
+      "os": "linux",
+      "arch": "aarch64",
+      "reason": "FieldCraft has no Linux ARM build yet."
+    },
+    {
+      "os": "macos",
+      "arch": "x86_64",
+      "reason": "FieldCraft builds for Apple silicon Macs only."
+    },
+    {
+      "os": "freebsd",
+      "arch": "x86_64",
+      "reason": "FieldCraft has no FreeBSD build."
+    },
+    {
+      "os": "linux",
+      "arch": "x86_64",
+      "reason": "the trial package carries the Windows add-in only; FieldCraft's Linux x86_64 release would add it."
+    },
+    {
+      "os": "macos",
+      "arch": "aarch64",
+      "reason": "the trial package carries the Windows add-in only; FieldCraft's Apple silicon release would add it."
+    }
+  ],
+  "transports": ["local-1", "stdio-1"],
+  "requires": [
+    {
+      "name": "core",
+      "major": 1,
+      "minor": 1
+    },
+    {
+      "name": "ui",
+      "major": 0,
+      "minor": 1
+    },
+    {
+      "name": "design",
+      "major": 0,
+      "minor": 2
+    },
+    {
+      "name": "values",
+      "major": 0,
+      "minor": 2
+    },
+    {
+      "name": "addin-commands",
+      "major": 0,
+      "minor": 1
+    },
+    {
+      "name": "workspace",
+      "major": 0,
+      "minor": 1
+    }
+  ],
+  "optional": [
+    {
+      "name": "overlay",
+      "major": 0,
+      "minor": 0
+    },
+    {
+      "name": "goals",
+      "major": 0,
+      "minor": 0
+    }
+  ],
+  "workspaces": [
+    {
+      "id": "study",
+      "name": "FieldCraft",
+      "icon": "fieldcraft",
+      "ribbon": [
+        {
+          "name": "Setup",
+          "groups": [
+            {
+              "name": "Study",
+              "commands": [
+                {
+                  "command": "stress-study",
+                  "title": "Stress",
+                  "icon": "mesh_body"
+                },
+                {
+                  "command": "flow-study",
+                  "title": "Airflow",
+                  "icon": "airfoil"
+                }
+              ]
+            },
+            {
+              "name": "Material",
+              "commands": [
+                {
+                  "command": "material",
+                  "title": "Material",
+                  "icon": "material"
+                }
+              ]
+            },
+            {
+              "name": "Supports",
+              "commands": [
+                {
+                  "command": "fixed",
+                  "title": "Fixed",
+                  "icon": "constraint_mate"
+                }
+              ]
+            },
+            {
+              "name": "Loads",
+              "commands": [
+                {
+                  "command": "force",
+                  "title": "Force",
+                  "icon": "presspull"
+                },
+                {
+                  "command": "pressure",
+                  "title": "Pressure",
+                  "icon": "offset_face"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Flow",
+          "groups": [
+            {
+              "name": "Flow",
+              "commands": [
+                {
+                  "command": "free-stream",
+                  "title": "Free stream",
+                  "icon": "airfoil"
+                },
+                {
+                  "command": "duct",
+                  "title": "Duct",
+                  "icon": "pipe"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Solve",
+          "groups": [
+            {
+              "name": "Solve",
+              "commands": [
+                {
+                  "command": "solve",
+                  "title": "Solve",
+                  "icon": "timeline_play"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Goals",
+          "groups": [
+            {
+              "name": "Goals",
+              "commands": [
+                {
+                  "command": "goals-run",
+                  "title": "Run goals",
+                  "icon": "timeline_play"
+                },
+                {
+                  "command": "goals-apply",
+                  "title": "Apply best",
+                  "icon": "check"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Results",
+          "groups": [
+            {
+              "name": "Stress",
+              "commands": [
+                {
+                  "command": "show-stress",
+                  "title": "Stress",
+                  "icon": "curvature_map"
+                },
+                {
+                  "command": "show-displacement",
+                  "title": "Displacement",
+                  "icon": "draft_analysis"
+                }
+              ]
+            },
+            {
+              "name": "Flow",
+              "commands": [
+                {
+                  "command": "show-pressure",
+                  "title": "Pressure",
+                  "icon": "zebra"
+                },
+                {
+                  "command": "show-velocity",
+                  "title": "Velocity",
+                  "icon": "iso_analysis"
+                }
+              ]
+            },
+            {
+              "name": "FieldCraft",
+              "commands": [
+                {
+                  "command": "open",
+                  "title": "Open in FieldCraft",
+                  "icon": "window_other"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "panels": [
+        {
+          "module": "fieldcraft.tree",
+          "zone": "left"
+        },
+        {
+          "module": "fieldcraft.properties",
+          "zone": "right"
+        }
+      ]
+    }
+  ],
+  "standalone": "https://github.com/tangency-labs/fieldcraft/releases"
+}

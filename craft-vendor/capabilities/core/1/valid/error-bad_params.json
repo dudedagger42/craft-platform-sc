@@ -1,0 +1,1 @@
+{"kind": "response", "id": 17, "error": {"class": "refusal", "code": "core.bad_params", "message": "The parameters are not valid.", "remedy": {"action": "change_input", "what": "faces"}, "detail": "faces[2]: expected an array of 3 numbers"}}

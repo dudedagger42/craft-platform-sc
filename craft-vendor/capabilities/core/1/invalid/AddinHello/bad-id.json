@@ -1,0 +1,1 @@
+{"framing": 1, "addin": {"id": "Mock A", "name": "Mock A", "version": "1.0.0"}, "requires": [{"name": "core", "major": 1, "minor": 0}], "limits": {"max_message": 16777216, "max_chunk": 1048576, "max_buffer": 1073741824, "max_outstanding_buffers": 16, "max_outstanding_bytes": 2147483648}}

@@ -1,0 +1,1 @@
+{"kind": "response", "id": 4, "result": {"workspaces": [{"id": "study", "name": "FieldCraft", "icon": "analysis", "ribbon": [{"name": "Setup", "groups": [{"name": "Loads", "commands": [{"command": "add-force", "title": "Force"}]}]}], "panels": [{"module": "fieldcraft.tree", "zone": "left"}, {"module": "fieldcraft.properties", "zone": "right"}]}]}}

@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "overlay.show", "params": {"id": "s", "body": "Pod", "revision": -1, "title": "S", "fields": [], "color_by": "speed", "legend": "own"}}

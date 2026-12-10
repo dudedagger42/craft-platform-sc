@@ -1,0 +1,1 @@
+{"kind": "response", "id": 19, "error": {"class": "defect", "code": "core.protocol", "message": "The add-in channel received a malformed message.", "detail": "expected value at line 1 column 1"}}

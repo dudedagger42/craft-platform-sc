@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "goals.point", "params": {"run": "g-0007", "index": 0, "value": 1, "values": {}, "status": "satisfied"}}

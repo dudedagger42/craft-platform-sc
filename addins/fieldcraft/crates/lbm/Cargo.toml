@@ -1,0 +1,20 @@
+[package]
+name = "fieldcraft-lbm"
+description = "FieldCraft's lattice Boltzmann flow solver: D3Q19 two-relaxation-time collision, bounce-back walls, Zou–He inlets and outlets, exact voxelisation of face-tagged surfaces, momentum-exchange wall forces"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fieldcraft-model = { workspace = true }
+serde = { workspace = true }
+fieldcraft-mesh = { workspace = true }
+fieldcraft-parallel = { workspace = true }
+libm = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

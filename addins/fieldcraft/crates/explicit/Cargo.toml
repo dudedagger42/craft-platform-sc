@@ -1,0 +1,17 @@
+[package]
+name = "fieldcraft-explicit"
+description = "FieldCraft's explicit dynamics solver: central-difference time integration with lumped mass, one-point hexahedra with hourglass control, nodal-pressure tetrahedra, bulk viscosity and energy accounting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fieldcraft-model = { workspace = true }
+fieldcraft-fem = { workspace = true }
+fieldcraft-parallel = { workspace = true }
+libm = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }

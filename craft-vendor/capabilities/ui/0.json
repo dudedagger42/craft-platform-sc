@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "craft:capability/ui/0",
+  "title": "ui@0 (draft)",
+  "description": "Add-in panels drawn by the host. Draft: major 0 is not frozen. A module tree is a solidcraft-ui-intent Node (SolidCraft v0.58.0) using only the kinds group, text, readout, action, action_set, separator, value, notice, progress; the host validates it with ui-intent itself.",
+  "x-craft": { "capability": "ui", "major": 0, "minor": 1 },
+  "oneOf": [
+    { "$ref": "#/$defs/ModulesRequest" },
+    { "$ref": "#/$defs/DescribeRequest" },
+    { "$ref": "#/$defs/IntentRequest" },
+    { "$ref": "#/$defs/SnapshotNotify" }
+  ],
+  "$defs": {
+    "RequestId": { "type": "integer", "minimum": 0 },
+    "ModuleId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "ModulesRequest": {
+      "type": "object",
+      "required": ["kind", "id", "method"],
+      "properties": { "kind": { "const": "request" }, "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "ui.modules" }, "params": { "type": "object" } }
+    },
+    "DescribeRequest": {
+      "type": "object",
+      "required": ["kind", "id", "method", "params"],
+      "properties": {
+        "kind": { "const": "request" }, "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "ui.describe" },
+        "params": { "type": "object", "required": ["module"], "properties": { "module": { "$ref": "#/$defs/ModuleId" } } }
+      }
+    },
+    "IntentRequest": {
+      "type": "object",
+      "required": ["kind", "id", "method", "params"],
+      "properties": {
+        "kind": { "const": "request" }, "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "ui.intent" },
+        "params": { "$ref": "#/$defs/Intent" }
+      }
+    },
+    "SnapshotNotify": {
+      "type": "object",
+      "required": ["kind", "method", "params"],
+      "properties": { "kind": { "const": "notify" }, "method": { "const": "ui.snapshot" }, "params": { "$ref": "#/$defs/Snapshot" } }
+    },
+    "Modules": {
+      "description": "The result of ui.modules.",
+      "type": "object",
+      "required": ["modules"],
+      "properties": {
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "role"],
+            "properties": { "id": { "$ref": "#/$defs/ModuleId" }, "title": { "type": "string" }, "role": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "Snapshot": {
+      "description": "The result of ui.describe; the root's id is the module id and every node id starts with it.",
+      "type": "object",
+      "required": ["module", "instance", "seq", "root"],
+      "properties": {
+        "module": { "$ref": "#/$defs/ModuleId" },
+        "instance": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "root": { "type": "object" }
+      }
+    },
+    "Intent": {
+      "type": "object",
+      "required": ["module", "instance", "seq", "node", "act", "phase"],
+      "properties": {
+        "module": { "$ref": "#/$defs/ModuleId" },
+        "instance": { "type": "integer", "minimum": 0 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "node": { "type": "string" },
+        "act": { "description": "ui-intent Act JSON." },
+        "phase": { "enum": ["live", "commit", "cancel"] }
+      }
+    },
+    "Applied": {
+      "description": "The result of ui.intent.",
+      "type": "object",
+      "required": ["through_seq"],
+      "properties": { "through_seq": { "type": "integer", "minimum": 0 }, "snapshot": { "$ref": "#/$defs/Snapshot" } }
+    }
+  }
+}

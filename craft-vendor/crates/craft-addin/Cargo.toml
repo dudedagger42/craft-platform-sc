@@ -1,0 +1,20 @@
+[package]
+name = "craft-addin"
+description = "SDK an add-in links to speak the Craft channel over its stdin/stdout."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+craft-channel.workspace = true
+craft-stdout.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-transport.workspace = true
+getrandom = "0.3"
+
+[lints]
+workspace = true

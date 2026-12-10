@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "core.progress", "params": {"request": 1, "fraction": 1.5}}

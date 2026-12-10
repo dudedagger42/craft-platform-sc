@@ -1,0 +1,103 @@
+# Craft add-ins demo for macOS (Apple silicon): builds SolidCraft with the `addins` feature and the
+# FieldCraft add-in on a GitHub-hosted macos-14 runner, runs the add-in and platform tests (the
+# first run of the Unix-socket local-1 transport), and packages an UNSIGNED demo zip.
+# Private trial, on the Craft branch only. No secrets: the release upload uses the built-in token.
+name: craft-mac
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_release:
+        description: "Attach the zip to the release craft-demo-5-0.60.0 (replaces the asset of the same name)"
+        type: boolean
+        default: false
+  push:
+    branches: [craft/addins-spike-060-transport]
+    paths:
+      - ".github/workflows/craft-mac.yml"
+      - "craft-vendor/**"
+      - "addins/**"
+      - "tools/*craft*"
+      - "crates/ui-egui/**"
+      - "Cargo.lock"
+
+concurrency:
+  group: craft-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  # The release package ships stripped; line tables only slow the build (packaging/macos/package.sh).
+  CARGO_PROFILE_RELEASE_DEBUG: "false"
+
+jobs:
+  mac-arm64:
+    runs-on: macos-14
+    timeout-minutes: 180
+    permissions:
+      contents: write # gh release upload with the workflow's own token (only when asked to)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@1.99.1 # the version in rust-toolchain.toml
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: |
+            .
+            craft-vendor
+            addins/fieldcraft
+          key: craft-mac
+
+      - name: Craft platform crates (channel, transport, verify, host, SDK, testkit)
+        working-directory: craft-vendor
+        run: cargo test --workspace --locked
+
+      - name: SolidCraft add-in host tests
+        run: cargo test --locked -p solidcraft-ui-egui --features addins --lib addins::
+
+      - name: Build SolidCraft (release, addins feature)
+        run: >
+          cargo build --release --locked
+          -p solidcraft -p solidcraft-cli -p solidcraft-quicklook
+          --features solidcraft/addins --target aarch64-apple-darwin
+
+      - name: FieldCraft add-in tests
+        working-directory: addins/fieldcraft
+        run: cargo test -p fieldcraft-addin
+
+      - name: Build the FieldCraft add-in (release)
+        working-directory: addins/fieldcraft
+        run: cargo build --release -p fieldcraft-addin
+
+      - name: Package
+        run: tools/package-craft-mac.sh dist/craft-mac
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+      - name: Zip sha256
+        run: |
+          cd dist/craft-mac
+          shasum -a 256 craft-platform-demo-5-macos-arm64.zip | tee craft-platform-demo-5-macos-arm64.zip.sha256
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: craft-platform-demo-5-macos-arm64
+          path: |
+            dist/craft-mac/craft-platform-demo-5-macos-arm64.zip
+            dist/craft-mac/craft-platform-demo-5-macos-arm64.zip.sha256
+          if-no-files-found: error
+
+      - name: Attach to the release
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release upload craft-demo-5-0.60.0
+          dist/craft-mac/craft-platform-demo-5-macos-arm64.zip
+          dist/craft-mac/craft-platform-demo-5-macos-arm64.zip.sha256
+          --clobber --repo "$GITHUB_REPOSITORY"

@@ -1,0 +1,1 @@
+{"kind": "response", "id": 12, "error": {"class": "block", "code": "core.framing_version", "message": "FieldCraft uses channel framing 2; this host uses framing 1.", "remedy": {"action": "update_host"}}}

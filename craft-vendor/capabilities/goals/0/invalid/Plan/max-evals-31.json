@@ -1,0 +1,1 @@
+{"run": "g", "analysis": "stress", "parameter": "p", "unit": "mm", "mode": {"seek": {"goal": "g1", "lo": 1, "hi": 2, "max_evals": 31}}, "goals": [{"id": "g1", "output": "mass", "relation": "<", "target": 1, "unit": "x"}]}

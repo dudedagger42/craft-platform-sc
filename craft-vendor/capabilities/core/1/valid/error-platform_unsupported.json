@@ -1,0 +1,1 @@
+{"kind": "response", "id": 10, "error": {"class": "block", "code": "core.platform_unsupported", "message": "FieldCraft is not available for Windows on ARM."}}

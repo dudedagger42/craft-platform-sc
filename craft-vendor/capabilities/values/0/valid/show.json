@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "values.show", "params": {"body": "Bracket", "revision": 3, "title": "von Mises stress", "unit": "MPa", "low": 0, "high": 213.5, "values": [12.5, null, 213.5, 0]}}

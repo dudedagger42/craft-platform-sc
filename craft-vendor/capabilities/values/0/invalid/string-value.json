@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "values.show", "params": {"body": "Bracket", "revision": 3, "title": "t", "unit": "MPa", "low": 0, "high": 1, "values": ["x"]}}

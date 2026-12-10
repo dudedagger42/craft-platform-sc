@@ -1,0 +1,128 @@
+{
+  "note": "The corpus part's accepted results, written by `cargo xtask corpus --bless` (docs/meshing/corpus.md). A stage whose outcome changes, or a value outside its band, fails the corpus run and CI's heavy job. `platforms` lists what each platform blessed measured differently.",
+  "platforms": {
+    "macos-aarch64": {
+      "stages": {},
+      "values": {}
+    }
+  },
+  "stages": {
+    "boundary": "ok",
+    "build": "ok",
+    "cdt": "ok",
+    "hex": "ok: mapped",
+    "octree": "ok",
+    "quality": "ok",
+    "surface": "ok"
+  },
+  "values": {
+    "boundary.feature_edges": {
+      "band": 0,
+      "value": 0
+    },
+    "boundary.genus": {
+      "band": 0,
+      "value": 0
+    },
+    "boundary.shells": {
+      "band": 0,
+      "value": 1
+    },
+    "boundary.vertices": {
+      "band": 0,
+      "value": 2580
+    },
+    "build.bodies": {
+      "band": 0,
+      "value": 1
+    },
+    "build.faces": {
+      "band": 0,
+      "value": 1
+    },
+    "build.triangles": {
+      "band": 0,
+      "value": 5156
+    },
+    "cdt.cavities": {
+      "band": 0,
+      "value": 0
+    },
+    "cdt.flat": {
+      "band": 0,
+      "value": 0
+    },
+    "cdt.steiner": {
+      "band": 0,
+      "value": 4
+    },
+    "cdt.tets": {
+      "band": 0,
+      "value": 5410
+    },
+    "hex.elements": {
+      "band": 0,
+      "value": 3400
+    },
+    "hex.hex20_min_sj": {
+      "band": 7.261110038390045e-10,
+      "value": 0.7251110038390044
+    },
+    "hex.hex8_min_sj": {
+      "band": 7.261110038390051e-10,
+      "value": 0.7251110038390051
+    },
+    "octree.hexes": {
+      "band": 0,
+      "value": 2400
+    },
+    "octree.mean_sj": {
+      "band": 8.668969993077426e-10,
+      "value": 0.8658969993077426
+    },
+    "octree.min_sj": {
+      "band": 5.390715987304103e-10,
+      "value": 0.5380715987304102
+    },
+    "octree.volume_mm3": {
+      "band": 0.000033084963909399595,
+      "value": 33084.96290939959
+    },
+    "quality.max_dihedral_deg": {
+      "band": 1.409140841245156e-7,
+      "value": 140.9130841245156
+    },
+    "quality.min_dihedral_deg": {
+      "band": 3.377330660047938e-8,
+      "value": 33.772306600479375
+    },
+    "quality.min_radius_ratio": {
+      "band": 3.24697666235003e-10,
+      "value": 0.323697666235003
+    },
+    "quality.slivers": {
+      "band": 0,
+      "value": 0
+    },
+    "quality.slivers_cdt": {
+      "band": 0,
+      "value": 1271
+    },
+    "quality.tets": {
+      "band": 0,
+      "value": 14491
+    },
+    "surface.enclosed_mm3": {
+      "band": 0.00003340006561340591,
+      "value": 33400.064613405906
+    },
+    "surface.enclosed_vs_exact": {
+      "band": 1e-9,
+      "value": -0.0032902407227041867
+    },
+    "surface.solidcraft_mm3": {
+      "band": 0.000033510322638291134,
+      "value": 33510.32163829113
+    }
+  }
+}

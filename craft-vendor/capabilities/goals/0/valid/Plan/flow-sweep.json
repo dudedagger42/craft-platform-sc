@@ -1,0 +1,1 @@
+{"run": "g-0008", "analysis": "flow", "parameter": "d", "unit": "mm", "mode": {"sweep": {"from": 20, "to": 40, "steps": 6}}, "cell_mm": 1.2, "goals": [{"id": "g1", "output": "pressure_drop", "relation": "<", "target": 50, "unit": "Pa"}, {"id": "g2", "output": "mass_flow", "relation": "=", "target": 0, "unit": "g/s", "abs_tolerance": 0.01}]}

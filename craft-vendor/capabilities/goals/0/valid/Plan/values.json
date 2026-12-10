@@ -1,0 +1,1 @@
+{"run": "g-0009", "analysis": "stress", "parameter": "arm_t", "unit": "mm", "mode": {"values": [4, 6, 8, 12]}, "goals": [{"id": "g1", "output": "mass", "relation": ">", "target": 1, "unit": "kg"}]}

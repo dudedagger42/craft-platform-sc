@@ -1416,7 +1416,6 @@ dependencies = [
 [[package]]
 name = "craft-addin"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=9341b9ec0e7d92f1dfafdff8963b53e907168f11#9341b9ec0e7d92f1dfafdff8963b53e907168f11"
 dependencies = [
  "craft-channel",
  "craft-stdout",
@@ -1429,7 +1428,6 @@ dependencies = [
 [[package]]
 name = "craft-addin-host"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=9341b9ec0e7d92f1dfafdff8963b53e907168f11#9341b9ec0e7d92f1dfafdff8963b53e907168f11"
 dependencies = [
  "craft-channel",
  "craft-transport",
@@ -1442,7 +1440,6 @@ dependencies = [
 [[package]]
 name = "craft-channel"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=9341b9ec0e7d92f1dfafdff8963b53e907168f11#9341b9ec0e7d92f1dfafdff8963b53e907168f11"
 dependencies = [
  "hmac",
  "serde",
@@ -1490,7 +1487,6 @@ dependencies = [
 [[package]]
 name = "craft-stdout"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=9341b9ec0e7d92f1dfafdff8963b53e907168f11#9341b9ec0e7d92f1dfafdff8963b53e907168f11"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -1499,7 +1495,6 @@ dependencies = [
 [[package]]
 name = "craft-transport"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=9341b9ec0e7d92f1dfafdff8963b53e907168f11#9341b9ec0e7d92f1dfafdff8963b53e907168f11"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -1509,7 +1504,6 @@ dependencies = [
 [[package]]
 name = "craft-verify"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=9341b9ec0e7d92f1dfafdff8963b53e907168f11#9341b9ec0e7d92f1dfafdff8963b53e907168f11"
 dependencies = [
  "ed25519-dalek",
  "libc",
@@ -7630,7 +7624,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.52.0",

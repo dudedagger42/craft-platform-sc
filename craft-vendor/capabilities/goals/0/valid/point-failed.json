@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "goals.point", "params": {"run": "g-0007", "index": 3, "value": 5, "values": {}, "status": "failed", "message": "feature Fillet1 failed"}}

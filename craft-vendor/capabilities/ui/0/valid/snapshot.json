@@ -1,0 +1,1 @@
+{"kind": "notify", "method": "ui.snapshot", "params": {"module": "echo.panel", "instance": 1, "seq": 9, "root": {"id": "echo.panel", "kind": "separator"}}}

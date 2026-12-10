@@ -1,0 +1,1 @@
+{"kind": "response", "id": 16, "error": {"class": "refusal", "code": "core.limit_exceeded", "message": "The mesh is larger than the add-in accepts.", "remedy": {"action": "resize", "bound": "at_most", "size": 500000.0, "measure": "triangles"}}}

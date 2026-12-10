@@ -1,0 +1,468 @@
+//! Implicit J2 plasticity in nonlinear static steps against closed forms: uniaxial tension at
+//! finite strain (Kirchhoff stress against the logarithmic strain) and at small strain in every
+//! element kind, the Bauschinger effect of linear kinematic hardening on a load path that comes
+//! back, Newton's quadratic rate with the consistent tangent, and what plastic steps refuse or
+//! stop at. Run with `--nocapture` to see the residuals.
+
+mod common;
+
+use common::*;
+use fieldcraft_model::*;
+use fieldcraft_solver::{Limits, StaticResult, solve_nonlinear};
+
+const E: f64 = 200_000.0;
+const NU: f64 = 0.3;
+const Y0: f64 = 250.0;
+const H: f64 = 2000.0;
+
+fn bilinear(hardening: Hardening) -> Plastic {
+    Plastic::Bilinear { yield_stress: Y0, hardening_modulus: H, hardening }
+}
+
+fn plastic(g: &mut Grid, p: Plastic) {
+    let m = Material { elastic: Some(iso(E, NU)), plastic: Some(p), ..Material::default() };
+    g.model.replace_material("Mat", m).unwrap();
+}
+
+/// A unit cube on three symmetry planes, its x = 1 face pulled by `stretch` (uniaxial stress).
+fn cube(kind: ElementKind, formulation: Formulation, step: NonlinearStatic, p: Plastic, stretch: f64) -> Grid {
+    let mut g = grid([2, 2, 2], kind, |x| x);
+    g.define(iso(E, NU), None, formulation, Procedure::NonlinearStatic(step));
+    plastic(&mut g, p);
+    g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+    g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+    g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+    g.node_set("x1", |x| near(x[0], 1.0));
+    g.bc("pull", BoundaryCondition::Displacement { target: Target::Set("x1".into()), values: [Some(stretch), None, None, None, None, None] });
+    g
+}
+
+fn solve(g: &Grid) -> StaticResult {
+    solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap()
+}
+
+/// The uniaxial stress of linear hardening at strain ε past yield: σ_y + E_t (ε − σ_y/E).
+fn uniaxial(strain: f64) -> f64 {
+    let et = E * H / (E + H);
+    Y0 + et * (strain - Y0 / E)
+}
+
+fn hybrid() -> Formulation {
+    Formulation { hybrid: true, ..Formulation::default() }
+}
+
+/// Every element kind (and hybrid hex8, hex20, tet10) stretched to a logarithmic strain of 0.2:
+/// the Kirchhoff stress τ = J σ follows the small-strain curve in the logarithmic strain
+/// exactly (Simo's exponential map integrates a proportional path exactly), and the
+/// equivalent plastic strain is (τ − σ_y)/H.
+#[test]
+fn finite_strain_uniaxial_tension_follows_the_logarithmic_closed_form() {
+    let strain: f64 = 0.2;
+    let tau = uniaxial(strain);
+    let mut cases: Vec<(ElementKind, Formulation, &str)> = variants();
+    cases.extend([
+        (ElementKind::Hex8, hybrid(), "hex8 hybrid"),
+        (ElementKind::Hex20, hybrid(), "hex20 hybrid"),
+        (ElementKind::Tet10, hybrid(), "tet10 hybrid"),
+    ]);
+    for hardening in [Hardening::Isotropic, Hardening::Kinematic] {
+        for &(kind, formulation, name) in &cases {
+            let g = cube(kind, formulation, NonlinearStatic::default(), bilinear(hardening), strain.exp() - 1.0);
+            let r = solve(&g);
+            for e in &r.elements {
+                for (p, ep) in e.points.iter().zip(&e.plastic_strain) {
+                    // J from the logarithmic strains, σ the Cauchy stress.
+                    let j = (p.strain[0] + p.strain[1] + p.strain[2]).exp();
+                    assert!((p.stress[0] * j - tau).abs() < 1e-7 * tau, "{name}: τ = {} vs {tau}", p.stress[0] * j);
+                    assert!(p.stress[1].abs() < 1e-7 * tau && p.stress[3].abs() < 1e-7 * tau, "{name}: {:?}", p.stress);
+                    assert!((ep - (tau - Y0) / H).abs() < 1e-9, "{name}: ε_p = {ep}");
+                    assert!((p.strain[0] - strain).abs() < 1e-12, "{name}: {:?}", p.strain);
+                }
+                assert_eq!(e.plastic_strain.len(), e.points.len(), "{name}");
+            }
+            let h = r.nonlinear.as_ref().unwrap();
+            eprintln!("{name}: {} increments, {} iterations", h.increments.len(), h.iterations);
+        }
+    }
+}
+
+/// Without nonlinear geometry: σ = σ_y + E_t (ε − σ_y/E) in the small strain, isotropic and
+/// kinematic hardening alike under monotonic loading, hybrid elements too.
+#[test]
+fn small_strain_uniaxial_tension_follows_the_closed_form() {
+    let strain = 0.01;
+    let sigma = uniaxial(strain);
+    let small = NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() };
+    for hardening in [Hardening::Isotropic, Hardening::Kinematic] {
+        for (kind, formulation, name) in [
+            (ElementKind::Hex8, full(), "hex8"),
+            (ElementKind::Tet10, full(), "tet10"),
+            (ElementKind::Hex20, reduced(), "hex20 reduced"),
+            (ElementKind::Hex20, hybrid(), "hex20 hybrid"),
+            (ElementKind::Hex8, incompatible(), "hex8 incompatible"),
+        ] {
+            let r = solve(&cube(kind, formulation, small.clone(), bilinear(hardening), strain));
+            for e in &r.elements {
+                for (p, ep) in e.points.iter().zip(&e.plastic_strain) {
+                    assert!((p.stress[0] - sigma).abs() < 1e-8 * sigma && p.stress[1].abs() < 1e-8 * sigma, "{name} {hardening:?}: {:?}", p.stress);
+                    assert!((ep - (sigma - Y0) / H).abs() < 1e-10, "{name}: {ep}");
+                }
+            }
+        }
+    }
+}
+
+/// The Bauschinger effect: pulled to ε_a and brought back to zero strain on a load path,
+/// linear kinematic hardening yields again in reverse at σ_a − 2σ_y and ends at the residual
+/// stress σ_a − 2σ_y − E_t (ε_a − 2σ_y/E); isotropic hardening yields again only at −σ_a and
+/// ends at −σ_a − E_t (ε_a − 2σ_a/E).
+#[test]
+fn kinematic_hardening_shows_the_bauschinger_effect_on_unloading() {
+    let strain = 0.01;
+    let sa = uniaxial(strain);
+    let et = E * H / (E + H);
+    let path = NonlinearStatic {
+        nonlinear_geometry: false,
+        initial_increment: 0.05,
+        max_increment: 0.05,
+        load_path: Some(vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]]),
+        ..NonlinearStatic::default()
+    };
+    for (hardening, want) in
+        [(Hardening::Kinematic, sa - 2.0 * Y0 - et * (strain - 2.0 * Y0 / E)), (Hardening::Isotropic, -sa - et * (strain - 2.0 * sa / E))]
+    {
+        let r = solve(&cube(ElementKind::Hex8, full(), path.clone(), bilinear(hardening), strain));
+        let s = r.elements[0].points[0].stress[0];
+        assert!((s - want).abs() < 1e-8 * sa, "{hardening:?}: residual stress {s} vs {want}");
+        assert!(r.displacement.iter().all(|u| u[0].abs() < 1e-12), "back at zero strain");
+        let h = r.nonlinear.unwrap();
+        assert!(h.increments.iter().any(|i| i.converged && i.load_factor == 1.0), "the path's turn is an increment's end");
+        assert_eq!(h.frames.last().map(|f| f.load_factor), Some(0.0));
+        eprintln!("{hardening:?}: residual stress {s:.6} (closed form {want:.6})");
+    }
+}
+
+/// A finite-strain cycle in uniaxial stress: the return acts on logarithmic strain
+/// and Kirchhoff stress, while the reported stress is Cauchy stress.
+#[test]
+fn finite_kinematic_cycle_matches_the_logarithmic_bauschinger_curve() {
+    let strain: f64 = 0.2;
+    let path = NonlinearStatic {
+        initial_increment: 0.05,
+        max_increment: 0.05,
+        load_path: Some(vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]]),
+        ..NonlinearStatic::default()
+    };
+    let et = E * H / (E + H);
+    let tau = uniaxial(strain) - 2.0 * Y0 - et * (strain - 2.0 * Y0 / E);
+    let bulk = E / (3.0 * (1.0 - 2.0 * NU));
+    let cauchy = tau / (tau / (3.0 * bulk)).exp();
+    let ep = (E * strain - Y0) / (E + H) + (E * strain - 2.0 * Y0) / (E + H);
+    for formulation in [full(), hybrid()] {
+        let r = solve(&cube(ElementKind::Hex8, formulation, path.clone(), bilinear(Hardening::Kinematic), strain.exp() - 1.0));
+        for e in &r.elements {
+            for (p, plastic) in e.points.iter().zip(&e.plastic_strain) {
+                assert!((p.stress[0] - cauchy).abs() < 1e-6 * cauchy.abs(), "{} vs {cauchy}", p.stress[0]);
+                assert!((plastic - ep).abs() < 1e-6 * ep, "{plastic} vs {ep}");
+                assert!(p.stress[1].abs() < 1e-6 * cauchy.abs());
+            }
+        }
+        assert!(r.displacement.iter().all(|u| u[0].abs() < 1e-12));
+    }
+}
+
+#[test]
+fn finite_kinematic_simple_shear_has_one_smooth_peak() {
+    let mut g = grid([1, 1, 1], ElementKind::Hex8, |x| x);
+    let step = NonlinearStatic { initial_increment: 0.01, max_increment: 0.01, ..NonlinearStatic::default() };
+    g.define(iso(E, NU), None, full(), Procedure::NonlinearStatic(step));
+    plastic(&mut g, bilinear(Hardening::Kinematic));
+    g.node_set("y0", |x| near(x[1], 0.0));
+    g.node_set("y1", |x| near(x[1], 1.0));
+    for (name, x) in [("y0", 0.0), ("y1", 5.0)] {
+        g.bc(name, BoundaryCondition::Displacement { target: Target::Set(name.into()), values: [Some(x), Some(0.0), None, None, None, None] });
+    }
+    // τ_zz = 0 on this planar path; leave the upper z face free to move normally.
+    g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+    let r = solve(&g);
+    let h = r.nonlinear.as_ref().unwrap();
+    assert!(h.increments.iter().filter(|i| i.converged).count() >= 100);
+    // J = 1 and P_xy = τ_xy: the y face's resultant is the Kirchhoff shear stress.
+    let curve: Vec<f64> = h
+        .frames
+        .iter()
+        .map(|frame| r.nodes.iter().enumerate().filter(|(_, label)| near(g.param[label][1], 1.0)).map(|(i, _)| frame.reaction_at(i)[0]).sum())
+        .collect();
+    let peak = curve.iter().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b)).unwrap().0;
+    assert!((2.6..2.9).contains(&(5.0 * h.frames[peak].load_factor)));
+    assert!(curve[..=peak].windows(2).all(|w| w[1] >= w[0]));
+    assert!(curve[peak..].windows(2).all(|w| w[1] <= w[0]));
+    assert!((curve.last().unwrap() - 870.981_040_199_553).abs() < 1e-3);
+    for (label, u) in r.nodes.iter().zip(&r.displacement) {
+        assert!((u[0] - 5.0 * g.param[label][1]).abs() < 1e-10);
+        assert!(u[1].abs() < 1e-10 && u[2].abs() < 1e-10);
+    }
+}
+
+/// Newton with the consistent tangent converges quadratically in a plastic structure: a notched
+/// bar pulled past general yield, and a cantilever bent into plastic flow at finite strain.
+#[test]
+fn plastic_newton_converges_quadratically() {
+    for hardening in [Hardening::Isotropic, Hardening::Kinematic] {
+        for nonlinear_geometry in [false, true] {
+            let mut step = NonlinearStatic { initial_increment: 0.5, nonlinear_geometry, ..NonlinearStatic::default() };
+            step.tolerances.force = 1e-8;
+            step.tolerances.displacement = 1e-8;
+            step.tolerances.energy = 1e-16;
+            let mut g = grid([8, 1, 2], ElementKind::Hex20, |q| [10.0 * q[0], q[1], q[2]]);
+            g.define(iso(E, NU), None, full(), Procedure::NonlinearStatic(step));
+            plastic(&mut g, bilinear(hardening));
+            g.fixed("root", |q| near(q[0], 0.0));
+            g.node_set("tip", |q| near(q[0], 1.0));
+            // A tip deflection of ten times the first yield's.
+            let first_yield = 2.0 * Y0 * 100.0 / (3.0 * E * 2.0);
+            g.bc(
+                "push",
+                BoundaryCondition::Displacement {
+                    target: Target::Set("tip".into()),
+                    values: [None, None, Some(-10.0 * first_yield), None, None, None],
+                },
+            );
+            let r = solve(&g);
+            assert!(r.elements.iter().flat_map(|e| &e.plastic_strain).any(|p| *p > 0.0), "plastic");
+            let h = r.nonlinear.unwrap();
+            let mut best = 0.0f64;
+            for inc in h.increments.iter().filter(|i| i.converged) {
+                let res: Vec<f64> = inc.iterations.iter().map(|i| i.force).collect();
+                let orders: Vec<f64> =
+                    res.windows(3).filter(|w| w[0] < 1e-2 && w[2] > 1e-11).map(|w| (w[2] / w[1]).ln() / (w[1] / w[0]).ln()).collect();
+                eprintln!("geometry {nonlinear_geometry}: increment {} (λ = {}): residuals {res:?}, orders {orders:?}", inc.number, inc.load_factor);
+                best = orders.iter().fold(best, |m, o| m.max(*o));
+            }
+            assert!(best > 1.8, "nonlinear geometry {nonlinear_geometry}: no quadratic convergence (best order {best})");
+        }
+    }
+}
+
+/// What a static step cannot take is refused by name; a material that softens faster than it
+/// unloads makes the step cut back and stop cleanly; the results do not depend on the threads.
+#[test]
+fn plastic_steps_refuse_and_fail_cleanly() {
+    let jc = |c: f64| Plastic::JohnsonCook {
+        a: 350.0,
+        b: 275.0,
+        n: 0.36,
+        c,
+        m: 1.0,
+        reference_strain_rate: 1.0,
+        room_temperature: 293.0,
+        melt_temperature: 1356.0,
+        specific_heat: Some(4.5e8),
+        taylor_quinney: 0.9,
+    };
+    let err = solve_nonlinear(&cube(ElementKind::Hex8, full(), NonlinearStatic::default(), jc(0.02), 0.01).model, None, &Limits::default())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("strain-rate term") && err.contains("C = 0.02"), "{err}");
+    // C = 0 is the rate-independent law: it solves, warning that a static step does not heat.
+    let r = solve(&cube(ElementKind::Hex8, full(), NonlinearStatic::default(), jc(0.0), 0.01));
+    assert!(r.warnings.iter().any(|w| w.contains("isothermal")), "{:?}", r.warnings);
+    let small = NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() };
+    // Softening steeper than −3G past a small plastic strain: the point localises, the step cuts
+    // back to its minimum increment and stops, naming the element.
+    let g_mod = E / (2.0 * (1.0 + NU));
+    let softening =
+        Plastic::Table { points: vec![HardeningPoint { strain: 0.0, stress: Y0 }, HardeningPoint { strain: 1e-4, stress: Y0 - 4.0 * g_mod * 1e-4 }] };
+    let soft = NonlinearStatic { min_increment: 1e-3, ..small.clone() };
+    let err = solve_nonlinear(&cube(ElementKind::Hex8, full(), soft, softening, 0.01).model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(err.contains("stopped at load factor") && err.contains("element"), "{err}");
+    // Damage is left out with a warning.
+    let mut g = cube(ElementKind::Hex8, full(), small, bilinear(Hardening::Isotropic), 0.01);
+    let mut m = g.model.material("Mat").unwrap().clone();
+    m.damage = Some(Damage::JohnsonCook { d1: 0.5, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 });
+    g.model.replace_material("Mat", m).unwrap();
+    let r = solve(&g);
+    assert!(r.warnings.iter().any(|w| w.contains("damage and erosion")), "{:?}", r.warnings);
+    // Hostile plasticity never reaches the solver: non-finite or negative tables and yield.
+    let mut g = cube(ElementKind::Hex8, full(), NonlinearStatic::default(), bilinear(Hardening::Isotropic), 0.01);
+    for bad in [
+        Plastic::Bilinear { yield_stress: -250.0, hardening_modulus: H, hardening: Hardening::Isotropic },
+        Plastic::Bilinear { yield_stress: Y0, hardening_modulus: f64::NAN, hardening: Hardening::Isotropic },
+        Plastic::Table { points: vec![HardeningPoint { strain: 0.0, stress: f64::INFINITY }] },
+        Plastic::Table { points: vec![HardeningPoint { strain: 0.0, stress: Y0 }, HardeningPoint { strain: f64::NAN, stress: Y0 }] },
+        Plastic::Table { points: vec![HardeningPoint { strain: 0.0, stress: Y0 }, HardeningPoint { strain: 0.1, stress: -1.0 }] },
+    ] {
+        let m = Material { elastic: Some(iso(E, NU)), plastic: Some(bad.clone()), ..Material::default() };
+        assert!(g.model.replace_material("Mat", m).is_err(), "{bad:?}");
+    }
+    // Bit for bit on any number of threads.
+    let g = cube(ElementKind::Tet10, full(), NonlinearStatic::default(), bilinear(Hardening::Isotropic), 0.1);
+    let a = fieldcraft_parallel::with_threads(1, || solve(&g));
+    for threads in [2, 7] {
+        assert_eq!(fieldcraft_parallel::with_threads(threads, || solve(&g)), a, "{threads} threads");
+    }
+}
+
+/// #1304 exact benchmark: 10×1×1 mm two-hex8 bar, E = 200 000 MPa, ν = 0.3, bilinear isotropic
+/// plasticity (σ_y = 200 MPa, H = 2000 MPa, small strains): Step 1 pulls to 0.05 mm, Step 2
+/// (`continues_from: Preload`) returns to 0.02 mm. Both steps match a single-step `load_path:
+/// [[0, 0], [0.5, 1], [1, 0.4]]` at turn and end, bit for bit across threads.
+#[test]
+fn chained_two_step_bar_matches_single_step_load_path() {
+    let build = |chained: bool| -> Model {
+        let mut g = grid([2, 1, 1], ElementKind::Hex8, |p| [10.0 * p[0], p[1], p[2]]);
+        let mat = Plastic::Bilinear { yield_stress: 200.0, hardening_modulus: 2000.0, hardening: Hardening::Isotropic };
+        let path_step = NonlinearStatic {
+            nonlinear_geometry: false,
+            initial_increment: 0.05,
+            max_increment: 0.05,
+            load_path: Some(vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.4]]),
+            ..NonlinearStatic::default()
+        };
+        g.define(iso(200_000.0, 0.3), None, full(), Procedure::NonlinearStatic(path_step));
+        plastic(&mut g, mat);
+        g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+        g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+        g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));
+        g.node_set("x10", |p| near(p[0], 1.0));
+        g.bc("pull1", BoundaryCondition::Displacement { target: Target::Set("x10".into()), values: [Some(0.05), None, None, None, None, None] });
+        if chained {
+            let s1 = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.1, max_increment: 0.1, ..NonlinearStatic::default() };
+            g.model.replace_step(Step { procedure: Procedure::NonlinearStatic(s1), ..g.model.step("Step").unwrap().clone() }).unwrap();
+            g.model
+                .add_boundary_condition(
+                    "pull2",
+                    BoundaryCondition::Displacement { target: Target::Set("x10".into()), values: [Some(0.02), None, None, None, None, None] },
+                )
+                .unwrap();
+            let s2_settings = NonlinearStatic {
+                nonlinear_geometry: false,
+                continues_from: Some("Step".into()),
+                initial_increment: 0.1,
+                max_increment: 0.1,
+                ..NonlinearStatic::default()
+            };
+            let mut s2 = Step::new("Service", Procedure::NonlinearStatic(s2_settings));
+            for bc in ["x0", "y0", "z0", "pull2"] {
+                s2.boundary_conditions.insert(bc.into());
+            }
+            g.model.add_step(s2, None).unwrap();
+        }
+        g.model
+    };
+    let single = solve_nonlinear(&build(false), Some("Step"), &Limits::default()).unwrap();
+    let chained = build(true);
+    let r1 = solve_nonlinear(&chained, Some("Step"), &Limits::default()).unwrap();
+    let r2 = fieldcraft_solver::solve_nonlinear_from(&chained, Some("Service"), &Limits::default(), Some(&r1)).unwrap();
+    let r2_direct = solve_nonlinear(&chained, Some("Service"), &Limits::default()).unwrap();
+    assert_eq!(r2.displacement, r2_direct.displacement);
+    assert_eq!(r2.elements, r2_direct.elements);
+
+    let x0_nodes: Vec<usize> = chained.nodes().iter().filter(|(_, n)| near(n.xyz[0], 0.0)).map(|(l, _)| r2.nodes.binary_search(l).unwrap()).collect();
+    let x10_nodes: Vec<usize> =
+        chained.nodes().iter().filter(|(_, n)| near(n.xyz[0], 10.0)).map(|(l, _)| r2.nodes.binary_search(l).unwrap()).collect();
+    let r1_ep = r1.elements[0].plastic_strain[0];
+    assert!((r1_ep - 0.0039604).abs() < 1e-6, "step 1 ep {r1_ep}");
+    let r2_fx: f64 = x10_nodes.iter().map(|i| r2.reaction[*i][0]).sum();
+    let s_fx: f64 = x10_nodes.iter().map(|i| single.reaction[*i][0]).sum();
+    assert!((r2_fx - s_fx).abs() < 1e-6 && (r2_fx + 209.74414).abs() < 1e-3, "r2_fx={r2_fx} vs s_fx={s_fx}");
+    let r2_left: f64 = x0_nodes.iter().map(|i| r2.reaction[*i][0]).sum();
+    assert!((r2_left + r2_fx).abs() < 1e-6, "equilibrium {r2_left} vs {r2_fx}");
+    let r2_ep = r2.elements[0].plastic_strain[0];
+    let s_ep = single.elements[0].plastic_strain[0];
+    assert!((r2_ep - s_ep).abs() < 1e-9 && (r2_ep - 0.00487207).abs() < 1e-6, "r2_ep={r2_ep} vs s_ep={s_ep}");
+    for i in &x10_nodes {
+        assert!((r2.displacement[*i][0] - 0.02).abs() < 1e-12);
+    }
+    // Bit-for-bit across thread counts.
+    let one = fieldcraft_parallel::with_threads(1, || solve_nonlinear(&chained, Some("Service"), &Limits::default()).unwrap());
+    for threads in [2, 7] {
+        let many = fieldcraft_parallel::with_threads(threads, || solve_nonlinear(&chained, Some("Service"), &Limits::default()).unwrap());
+        assert_eq!(many, one, "{threads} threads");
+    }
+}
+
+/// Split `j2-bauschinger` across two sequential nonlinear static steps (small strain and finite
+/// strain): Step 1 pulls to ε_a = 0.01, Step 2 (`continues_from: Step`) returns to 0 displacement,
+/// matching the single-step `load_path: [[0, 0], [0.5, 1], [1, 0]]` on residual stress and
+/// accumulated equivalent plastic strain.
+#[test]
+fn chained_j2_bauschinger_matches_single_step_load_path() {
+    for nonlinear_geometry in [false, true] {
+        let make = |split: bool| -> Model {
+            let mut g = cube(
+                ElementKind::Hex8,
+                full(),
+                NonlinearStatic {
+                    nonlinear_geometry,
+                    initial_increment: 0.05,
+                    max_increment: 0.05,
+                    load_path: (!split).then(|| vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]]),
+                    ..NonlinearStatic::default()
+                },
+                bilinear(Hardening::Kinematic),
+                0.01,
+            );
+            if split {
+                g.model
+                    .add_boundary_condition(
+                        "back",
+                        BoundaryCondition::Displacement { target: Target::Set("x1".into()), values: [Some(0.0), None, None, None, None, None] },
+                    )
+                    .unwrap();
+                let mut s2 = Step::new(
+                    "Back",
+                    Procedure::NonlinearStatic(NonlinearStatic {
+                        nonlinear_geometry,
+                        continues_from: Some("Step".into()),
+                        initial_increment: 0.05,
+                        max_increment: 0.05,
+                        ..NonlinearStatic::default()
+                    }),
+                );
+                for bc in ["x0", "y0", "z0", "back"] {
+                    s2.boundary_conditions.insert(bc.into());
+                }
+                g.model.add_step(s2, None).unwrap();
+            }
+            g.model
+        };
+        let single = solve_nonlinear(&make(false), Some("Step"), &Limits::default()).unwrap();
+        let chained = solve_nonlinear(&make(true), Some("Back"), &Limits::default()).unwrap();
+        let s_sig = single.elements[0].points[0].stress[0];
+        let c_sig = chained.elements[0].points[0].stress[0];
+        let s_ep = single.elements[0].plastic_strain[0];
+        let c_ep = chained.elements[0].plastic_strain[0];
+        assert!((c_sig - s_sig).abs() <= 1e-5 * s_sig.abs().max(1.0), "nlgeom={nonlinear_geometry}: stress {c_sig} vs {s_sig}");
+        assert!((c_ep - s_ep).abs() <= 1e-7, "nlgeom={nonlinear_geometry}: ep {c_ep} vs {s_ep}");
+        if !nonlinear_geometry {
+            assert!((c_sig - (-247.52475247524754)).abs() < 1e-5, "{c_sig}");
+            assert!((c_ep - 0.016089108910891083).abs() < 1e-8, "{c_ep}");
+        }
+    }
+}
+
+/// Removing a prescribed displacement in a continued step releases its reaction to zero over the step
+/// and lets the specimen spring back elastically to its permanent plastic strain.
+#[test]
+fn removed_boundary_condition_releases_springback_after_plastic_preload() {
+    let stretch = 0.01;
+    let small = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.1, max_increment: 0.1, ..NonlinearStatic::default() };
+    let mut g = cube(ElementKind::Hex8, full(), small.clone(), bilinear(Hardening::Isotropic), stretch);
+    let mut release = Step::new("Release", Procedure::NonlinearStatic(NonlinearStatic { continues_from: Some("Step".into()), ..small }));
+    for bc in ["x0", "y0", "z0"] {
+        release.boundary_conditions.insert(bc.into());
+    }
+    g.model.add_step(release, None).unwrap();
+    let r = solve_nonlinear(&g.model, Some("Release"), &Limits::default()).unwrap();
+    // After complete unloading from σ_a: elastic strain σ_a / E recovers, leaving ε_p * 1.0 length.
+    let sigma_a = uniaxial(stretch);
+    let want_u = stretch - sigma_a / E;
+    let x1_nodes = g.nodes_where(|x| near(x[0], 1.0));
+    for l in x1_nodes {
+        let i = r.nodes.binary_search(&l).unwrap();
+        assert!((r.displacement[i][0] - want_u).abs() < 1e-8, "node {l}: {} vs {want_u}", r.displacement[i][0]);
+        assert!(r.reaction[i][0].abs() < 1e-6, "released face carries zero reaction: {:?}", r.reaction[i]);
+    }
+    assert!(r.elements[0].points[0].stress[0].abs() < 1e-5, "stress relaxed to zero: {:?}", r.elements[0].points[0].stress);
+}

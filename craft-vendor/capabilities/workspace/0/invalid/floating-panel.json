@@ -1,0 +1,1 @@
+{"kind": "response", "id": 4, "result": {"workspaces": [{"id": "study", "name": "X", "ribbon": [], "panels": [{"module": "x.tree", "zone": "floating"}]}]}}
