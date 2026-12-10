@@ -1,5 +1,5 @@
 # Craft add-ins demo for macOS (Apple silicon): builds SolidCraft with the `addins` feature and the
-# FieldCraft add-in on a GitHub-hosted macos-14 runner, runs the add-in and platform tests (the
+# FieldCraft add-in on a GitHub-hosted macOS arm64 runner, runs the add-in and platform tests (the
 # first run of the Unix-socket local-1 transport), and packages an UNSIGNED demo zip.
 # Private trial, on the Craft branch only. No secrets: the release upload uses the built-in token.
 name: craft-mac
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       upload_release:
-        description: "Attach the zip to the release craft-demo-5-0.60.0 (replaces the asset of the same name)"
+        description: "Attach the zip to the release craft-demo-5-0.60.0 (replaces the asset of the same name). A push does it when its commit message contains [upload-release]."
         type: boolean
         default: false
   push:
@@ -36,7 +36,7 @@ env:
 
 jobs:
   mac-arm64:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 180
     permissions:
       contents: write # gh release upload with the workflow's own token (only when asked to)
@@ -93,7 +93,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach to the release
-        if: github.event_name == 'workflow_dispatch' && inputs.upload_release
+        if: (github.event_name == 'workflow_dispatch' && inputs.upload_release) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[upload-release]'))
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
