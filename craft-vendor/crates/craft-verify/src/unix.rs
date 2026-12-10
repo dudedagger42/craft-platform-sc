@@ -83,6 +83,8 @@ mod apple {
     const K_SEC_CS_CHECK_NESTED_CODE: u32 = 1 << 3;
     const K_SEC_CS_SIGNING_INFORMATION: u32 = 1 << 1;
     const ERR_SEC_CS_UNSIGNED: i32 = -67062;
+    // errSecCSReqFailed: the signature is intact but does not meet the requirement.
+    const ERR_SEC_CS_REQ_FAILED: i32 = -67050;
     // errSecCSSignatureFailed, errSecCSSignatureInvalid, errSecCSBadResource, errSecCSResourcesNotFound: the code changed.
     const MODIFIED: [i32; 4] = [-67061, -67053, -67054, -67056];
 
@@ -119,6 +121,13 @@ mod apple {
         // SAFETY: CFStringGetCString NUL-terminated the buffer on success.
         let text = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
         Some(text.to_string_lossy().into_owned())
+    }
+
+    /// The signature validates on its own (no requirement) and names no Team ID: an ad-hoc signature.
+    fn signature_intact_without_team(code: CFTypeRef) -> bool {
+        // SAFETY: `code` is a live SecStaticCode; a null requirement checks the signature alone.
+        let status = unsafe { SecStaticCodeCheckValidity(code, K_SEC_CS_CHECK_ALL_ARCHITECTURES | K_SEC_CS_CHECK_NESTED_CODE, std::ptr::null()) };
+        status == 0 && team_identifier(code).is_none()
     }
 
     pub(super) fn verify(path: &Path, team_id: Option<&str>) -> Verdict {
@@ -168,6 +177,11 @@ mod apple {
                 Some(team) => Verdict::Trusted { display: team.clone(), signer: team },
             },
             ERR_SEC_CS_UNSIGNED => Verdict::Unsigned,
+            // Every program the Rust linker writes on Apple silicon carries an ad-hoc ("linker-signed")
+            // signature, which the Apple-anchored requirement above refuses. It names no one (no Team ID),
+            // so it is exactly an unsigned add-in: it runs under Developer add-ins and is never an
+            // installed publisher. An intact signature that does carry a Team ID stays Untrusted.
+            ERR_SEC_CS_REQ_FAILED if signature_intact_without_team(code.0) => Verdict::Unsigned,
             s if MODIFIED.contains(&s) => Verdict::Tampered { file: path.display().to_string() },
             s => Verdict::Untrusted { reason: format!("SecStaticCodeCheckValidity: OSStatus {s}") },
         }
@@ -206,6 +220,27 @@ mod tests {
         assert!(matches!(check_folder_private(&inner, root.path()), Err(Verdict::Untrusted { .. })), "the root itself");
         set_mode(root.path(), 0o755);
         assert_eq!(check_folder_private(&inner, root.path()), Ok(()));
+    }
+
+    /// What the Rust linker writes on Apple silicon: an ad-hoc signature is "unsigned", not "untrusted",
+    /// so a developer add-in built there runs under Developer add-ins (found by the first macOS run).
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn an_ad_hoc_signed_program_is_unsigned_and_a_modified_one_is_tampered() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("prog");
+        std::fs::copy("/usr/bin/true", &exe).unwrap();
+        set_mode(&exe, 0o755);
+        let sign = std::process::Command::new("codesign").args(["--force", "--sign", "-", "--timestamp=none"]).arg(&exe).status().unwrap();
+        assert!(sign.success());
+        assert_eq!(crate::verify_executable(&exe, None), Verdict::Unsigned);
+        let mut bytes = std::fs::read(&exe).unwrap();
+        let at = bytes.len() / 2;
+        if let Some(b) = bytes.get_mut(at) {
+            *b ^= 0xff;
+        }
+        std::fs::write(&exe, bytes).unwrap();
+        assert!(matches!(crate::verify_executable(&exe, None), Verdict::Tampered { .. } | Verdict::Untrusted { .. }));
     }
 
     #[cfg(not(target_vendor = "apple"))]

@@ -446,6 +446,15 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// `ps` for a process that should be gone, for the failure message (Unix only).
+fn describe_pid(pid: u32) -> String {
+    if cfg!(windows) {
+        return String::new();
+    }
+    let out = std::process::Command::new("ps").args(["-o", "pid,ppid,stat,command", "-p", &pid.to_string()]).output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+}
+
 #[test]
 fn when_the_host_dies_the_addin_is_gone_within_three_seconds() {
     use std::io::{BufRead, BufReader};
@@ -466,7 +475,7 @@ fn when_the_host_dies_the_addin_is_gone_within_three_seconds() {
         while pid_alive(pid) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(!pid_alive(pid), "{transport}: the add-in outlived its host");
+        assert!(!pid_alive(pid), "{transport}: the add-in outlived its host; ps: {}", describe_pid(pid));
     }
 }
 

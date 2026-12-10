@@ -53,6 +53,10 @@ jobs:
             addins/fieldcraft
           key: craft-mac
 
+      - name: debug host-death
+        working-directory: craft-vendor
+        continue-on-error: true
+        run: cargo test -p craft-addin-testkit --test conformance when_the_host_dies -- --nocapture
       - name: Craft platform crates (channel, transport, verify, host, SDK, testkit)
         working-directory: craft-vendor
         run: cargo test --workspace --locked
