@@ -923,7 +923,7 @@ impl Addin for FieldCraft {
         vec![
             requirement(ui::NAME, ui::MAJOR, ui::MINOR),
             requirement(design::DESIGN, design::MAJOR, design::MINOR),
-            requirement(design::VALUES, design::MAJOR, design::MINOR),
+            requirement(design::VALUES, design::MAJOR, design::VALUES_MINOR),
             requirement(
                 craft_addin::craft_channel::commands::NAME,
                 craft_addin::craft_channel::commands::MAJOR,

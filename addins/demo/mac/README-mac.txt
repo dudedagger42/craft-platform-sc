@@ -28,7 +28,9 @@ build will need rebuilding.
                      (SolidCraft looks in SOLIDCRAFT_ADDINS, a path list; without it, in an
                      "addins" folder next to the executable inside the app bundle)
    designs/          bracket, bracket-goals (parameter arm_t), duct-goals (parameter d), bracket-base
-   data/             created on first start; delete it to start fresh
+   data/             created on first start; delete it to start fresh (the launcher writes data/settings/addins.json again)
+   licences          LICENSE-*, NOTICE (SolidCraft) and FieldCraft's licence files and crate list beside this file;
+                     SolidCraft.app has its own list under Contents/Resources/Licenses
 
 Developer add-ins: these add-ins are unsigned, so the Start script turns Preferences > Add-ins >
 "Developer add-ins" ON (data/settings/addins.json). With it on, an add-in is pinned the first time

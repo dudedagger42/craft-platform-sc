@@ -1,0 +1,34 @@
+{
+  "description": "Trivial add-in proving the Craft channel loop.",
+  "id": "echo",
+  "name": "Echo",
+  "platforms": [
+    {
+      "arch": "x86_64",
+      "executable": "bin/craft-echo-addin.exe",
+      "os": "windows"
+    }
+  ],
+  "requires": [
+    {
+      "major": 1,
+      "minor": 0,
+      "name": "core"
+    },
+    {
+      "major": 0,
+      "minor": 1,
+      "name": "ui"
+    },
+    {
+      "major": 0,
+      "minor": 1,
+      "name": "addin-commands"
+    }
+  ],
+  "transports": [
+    "local-1",
+    "stdio-1"
+  ],
+  "version": "0.1.0"
+}

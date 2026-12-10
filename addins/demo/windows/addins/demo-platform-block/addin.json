@@ -1,0 +1,31 @@
+{
+  "blocks": [
+    {
+      "arch": "x86_64",
+      "os": "windows",
+      "reason": "this demo declares no Windows build."
+    }
+  ],
+  "id": "demo-platform-block",
+  "name": "Platform block demo",
+  "platforms": [
+    {
+      "arch": "aarch64",
+      "executable": "bin/demo",
+      "os": "macos"
+    },
+    {
+      "arch": "x86_64",
+      "executable": "bin/demo",
+      "os": "linux"
+    }
+  ],
+  "requires": [
+    {
+      "major": 1,
+      "minor": 0,
+      "name": "core"
+    }
+  ],
+  "version": "0.1.0"
+}

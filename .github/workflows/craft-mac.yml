@@ -1,25 +1,17 @@
 # Craft add-ins demo for macOS (Apple silicon): builds SolidCraft with the `addins` feature and the
 # FieldCraft add-in on a GitHub-hosted macOS arm64 runner, runs the add-in and platform tests (the
 # first run of the Unix-socket local-1 transport), and packages an UNSIGNED demo zip.
-# Private trial, on the Craft branch only. No secrets: the release upload uses the built-in token.
+# Private trial. It runs only when asked: push a tag named craft-mac-* (a macOS runner takes up to
+# 180 minutes), or start it by hand (workflow_dispatch works once this file is on the default branch).
+# It never touches a release: download the zip from the run's artifacts and upload it yourself
+# (`gh release upload craft-demo-5-0.60.0 <zip> <zip>.sha256 --clobber`), then update the sha256 in
+# the release notes. No secrets are used.
 name: craft-mac
 
 on:
   workflow_dispatch:
-    inputs:
-      upload_release:
-        description: "Attach the zip to the release craft-demo-5-0.60.0 (replaces the asset of the same name). A push does it when its commit message contains [upload-release]."
-        type: boolean
-        default: false
   push:
-    branches: [craft/addins-spike-060-transport]
-    paths:
-      - ".github/workflows/craft-mac.yml"
-      - "craft-vendor/**"
-      - "addins/**"
-      - "tools/*craft*"
-      - "crates/ui-egui/**"
-      - "Cargo.lock"
+    tags: ["craft-mac-*"]
 
 concurrency:
   group: craft-mac-${{ github.ref }}
@@ -33,17 +25,19 @@ env:
   CARGO_INCREMENTAL: "0"
   # The release package ships stripped; line tables only slow the build (packaging/macos/package.sh).
   CARGO_PROFILE_RELEASE_DEBUG: "false"
+  # Keep the runner's directories out of the binaries' panic and debug strings (the same flags the
+  # Windows package is built with; see tools/package-craft-win.ps1).
+  RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/src --remap-path-prefix=/Users/runner/.cargo=/cargo --remap-path-prefix=/Users/runner/.rustup=/rustup"
 
 jobs:
   mac-arm64:
     runs-on: macos-15
     timeout-minutes: 180
-    permissions:
-      contents: write # gh release upload with the workflow's own token (only when asked to)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@1.99.1 # the version in rust-toolchain.toml
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # the 1.99.1 branch (the version in rust-toolchain.toml)
         with:
+          toolchain: 1.99.1
           targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -68,11 +62,11 @@ jobs:
 
       - name: FieldCraft add-in tests
         working-directory: addins/fieldcraft
-        run: cargo test -p fieldcraft-addin
+        run: cargo test --locked -p fieldcraft-addin
 
       - name: Build the FieldCraft add-in (release)
         working-directory: addins/fieldcraft
-        run: cargo build --release -p fieldcraft-addin
+        run: cargo build --release --locked -p fieldcraft-addin
 
       - name: Package
         run: tools/package-craft-mac.sh dist/craft-mac
@@ -91,13 +85,3 @@ jobs:
             dist/craft-mac/craft-platform-demo-5-macos-arm64.zip
             dist/craft-mac/craft-platform-demo-5-macos-arm64.zip.sha256
           if-no-files-found: error
-
-      - name: Attach to the release
-        if: (github.event_name == 'workflow_dispatch' && inputs.upload_release) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[upload-release]'))
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release upload craft-demo-5-0.60.0
-          dist/craft-mac/craft-platform-demo-5-macos-arm64.zip
-          dist/craft-mac/craft-platform-demo-5-macos-arm64.zip.sha256
-          --clobber --repo "$GITHUB_REPOSITORY"

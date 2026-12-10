@@ -22,8 +22,7 @@ pub struct Generated {
 fn direction(method: &str) -> &'static str {
     match method {
         "core.ping" => "both",
-        "core.progress" | "core.log" | "ui.snapshot" | "values.show" | "values.clear" | "overlay.show" | "overlay.clear" | "goals.point"
-        | "goals.end" => "add-in to host",
+        "core.progress" | "core.log" | "ui.snapshot" | "values.show" | "values.clear" | "overlay.show" | "overlay.clear" => "add-in to host",
         _ => "host to add-in",
     }
 }
@@ -339,8 +338,8 @@ const HEAD: &str = r#"# Craft add-in protocol reference
 > fails when it is out of date. Section 2 summarises the transport and authentication design (an internal design note
 > that is not part of this repository); the code is the reference where they differ.
 >
-> This reference, the schemas and the simulator match craft-platform commit `2ce92bd`, the code the shared SolidCraft
-> branch is vendored at. `craft-host-sim caps` lists the capability versions of these schemas, which is what the
+> This reference, the schemas and the simulator match the craft-platform revision recorded in `VENDORED.md` (the
+> SolidCraft demo branch) or `START-HERE.txt` (the toolkit zip): one revision for all of them. `craft-host-sim caps` lists the capability versions of these schemas, which is what the
 > simulator offers; a given SolidCraft build may offer fewer.
 
 An **add-in** is a separate program the **host** (SolidCraft) starts and talks to over a private channel. The
@@ -379,7 +378,7 @@ The channel is a byte stream between host and add-in carrying frames (section 3)
   stdin, then closes stdin: `{"craft_bootstrap":1,"transport":"local-1","endpoint":"<name or path>","token":"<64 hex>","host_pid":<n>}`
   (at most 4 KiB). The add-in connects to the endpoint; the host accepts, checks the connecting process id, and
   the two prove they hold the token (below). stdout and stderr are only a log.
-- **`stdio-1`** (fallback). The channel is the add-in's stdin and stdout. The SDK takes the real stdout for the
+- **`stdio-1`** (developer transport; the simulator falls back to it, SolidCraft does not). The channel is the add-in's stdin and stdout. The SDK takes the real stdout for the
   channel and points descriptor 1 at stderr so stray prints become log lines; any other program must write
   nothing but frames to stdout (in binary mode on Windows).
 
@@ -396,7 +395,7 @@ exchanged and the `auth` fields are absent. The messages after the handshake are
 
 **Liveness.** While a request is open or a workspace is shown the host sends `core.ping` every 5 s; 3 unanswered
 mean "not responding" (the user may Wait or Restart). The SDK answers pings on its own thread, so a long solve does
-not trip it. When the channel reaches end of stream the add-in stops running work and exits within 2 s; on Linux it
+not trip it. When the channel reaches end of stream the add-in stops running work and exits within 2 s; on Linux, macOS and BSD it
 also dies with its host. `core.shutdown` asks it to exit.
 
 ## 3. Message framing

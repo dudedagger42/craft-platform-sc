@@ -5,8 +5,9 @@
 > Where the protocol is heading (use cases, layers, the open questions for the app developers): [`docs/craft/PROTOCOL-DESIGN.md`](../docs/craft/PROTOCOL-DESIGN.md).
 
 You need Rust (1.95 or newer, edition 2024) and this repository. **Commands run from the `toolkit` folder** (`cd toolkit`; it has its
-own `target` folder, so the binaries are in `toolkit\target\debug`). Commands
-are shown for Windows (`.exe`); on Linux and macOS drop the `.exe`.
+own `target` folder, so the binaries are in `toolkit/target/debug`). Every command is shown three ways: **cmd**
+(Windows Command Prompt), **PowerShell** (Windows) and **POSIX** (macOS and Linux, bash or zsh). Windows programs end in `.exe`;
+on macOS and Linux they do not.
 
 ## 1. Build the tools and the examples
 
@@ -29,9 +30,13 @@ set A=%USERPROFILE%\addins
 $T = "target\debug"
 $A = "$env:USERPROFILE\addins"
 ```
+```
+# POSIX (macOS, Linux)
+T=target/debug
+A=$HOME/addins
+```
 
-(PowerShell: write `& "$T\craft-host-sim" ...` where cmd writes `%T%\craft-host-sim ...`, and `$A` where cmd writes `%A%`.
-On Linux and macOS: `T=target/debug`, `A=$HOME/addins`, no `.exe`.)
+The commands below use `%T%` / `%A%` (cmd), `$T` / `$A` (PowerShell and POSIX).
 
 ## 2. Package an add-in folder
 
@@ -42,7 +47,16 @@ not inside the repository: SolidCraft's launch check refuses a folder that other
 under `C:\src`, `C:\dev` or a second drive usually inherits write access for Authenticated Users.
 
 ```
+rem cmd
 %T%\craft-host-sim package examples\hello-workspace --exe %T%\hello-workspace.exe --out %A%\hello
+```
+```
+# PowerShell
+& "$T\craft-host-sim" package examples\hello-workspace --exe "$T\hello-workspace.exe" --out "$A\hello"
+```
+```
+# POSIX
+"$T/craft-host-sim" package examples/hello-workspace --exe "$T/hello-workspace" --out "$A/hello"
 ```
 
 Shipped: `addin.json` (with `files`), `README.md`, a `LICENSE` if present, the `icon` the manifest names, anything
@@ -50,16 +64,25 @@ you add with `--include <file>`, and your program at the path your `addin.json` 
 (`platforms`). Nothing else: SolidCraft refuses a folder that holds a file the list does not name, and an add-in
 must never write into its own folder (use the folder named by the `CRAFT_DATA_DIR` environment variable). On Unix
 `package` also clears group and other write on what it writes.
-Zip the folder for others (`Compress-Archive $A\hello hello-0.1.0.zip` in PowerShell).
+Zip the folder for others (PowerShell: `Compress-Archive $A\hello hello-0.1.0.zip`; POSIX: `(cd "$A" && zip -r hello-0.1.0.zip hello)`).
 
 Folders that fail the launch check: anything under a folder other accounts can write (Linux `/tmp` itself; a
 repository on a shared or second drive), a OneDrive folder, and folders reached through a link or junction. Your
-own `%TEMP%` on Windows is fine.
+own `%TEMP%` on Windows passes the check (only you can write there), but Windows may clean it: keep add-ins you want under your profile.
 
 ## 3. Run it in the mock host
 
 ```
+rem cmd
 %T%\craft-host-sim run %A%\hello --dev
+```
+```
+# PowerShell
+& "$T\craft-host-sim" run "$A\hello" --dev
+```
+```
+# POSIX
+"$T/craft-host-sim" run "$A/hello" --dev
 ```
 
 `--dev` is the **Developer add-ins** preference: it lets an unsigned folder run and pins it on first use. Without it
@@ -71,8 +94,8 @@ The REPL reads one command per line and prints everything as JSON lines on stdou
 call ui.modules
 call addin-commands.list
 call addin-commands.run {"name":"greet","params":{"name":"Ada"}}
-send addin-commands.run {"name":"slow"}      # does not wait; its answer prints when it arrives
-cancel 7                                     # core.cancel for the request id `send` printed
+send addin-commands.run {"name":"greet","params":{"name":"Ada"}}   # does not wait; the answer prints when it arrives
+cancel 7                                     # core.cancel for the request id `send` printed (for a long-running command of your own)
 notify design.selection {"faces":[]}
 health
 caps
@@ -83,15 +106,25 @@ quit
 
 Each launch prints a `launched` line (transport, negotiated capabilities, whether it was pinned just now). Messages
 that break the capability's schema carry a `schema_errors` field. It starts over `local-1` (a private pipe or
-socket and a token handshake). Like the SolidCraft spike, it falls back to `stdio-1` when the manifest lists both and
-`local-1` fails to start, but loudly: a `WARNING` line on stderr and a `fallback` event with `"warning": true`. Fix the
-`local-1` path; `craft-conform` fails it. `--transport stdio-1` forces one. `--skip-trust` skips the trust checks for a folder with no `files` list yet (SolidCraft
+socket and a token handshake). **The simulator** (SolidCraft does not) falls back to `stdio-1` when the manifest lists both and
+`local-1` fails to start, but loudly: a `WARNING` line on stderr and a `fallback` event with `"warning": true`. SolidCraft launches
+the first transport your manifest lists and does not retry, so list `local-1` first and fix that path; `craft-conform` fails a
+fallback. `--transport stdio-1` forces one. `--skip-trust` skips the trust checks for a folder with no `files` list yet (SolidCraft
 never does).
 
-**Scripted scenarios** (JSON, see the header of `crates/craft-host-sim/src/script.rs`):
+**Scripted scenarios** (JSON, see the header of `craft-vendor/crates/craft-host-sim/src/script.rs`):
 
 ```
+rem cmd
 %T%\craft-host-sim script %A%\hello examples\hello-workspace\conform.json --dev
+```
+```
+# PowerShell
+& "$T\craft-host-sim" script "$A\hello" examples\hello-workspace\conform.json --dev
+```
+```
+# POSIX
+"$T/craft-host-sim" script "$A/hello" examples/hello-workspace/conform.json --dev
 ```
 
 Each step is a request or notification with the shape the answer must have; it exits `1` if a step fails.
@@ -99,20 +132,31 @@ Each step is a request or notification with the shape the answer must have; it e
 ## 4. Check it with craft-conform
 
 ```
+rem cmd
 %T%\craft-conform %A%\hello --script examples\hello-workspace\conform.json
 %T%\craft-conform %A%\hello --json > report.json
+```
+```
+# PowerShell
+& "$T\craft-conform" "$A\hello" --script examples\hello-workspace\conform.json
+& "$T\craft-conform" "$A\hello" --json > report.json
+```
+```
+# POSIX
+"$T/craft-conform" "$A/hello" --script examples/hello-workspace/conform.json
+"$T/craft-conform" "$A/hello" --json > report.json
 ```
 
 It checks the manifest, the handshake over each declared transport, authentication (a host holding the wrong token
 is refused; a bad bootstrap line makes the add-in exit), framing (an oversize header, an unknown frame kind, text on
 the channel, a partial frame then the end of the stream), every negotiated capability's messages against the JSON
-Schemas (for `values`, `overlay` and `goals`, which the add-in sends, only what it actually sends during the run or a `--script` is checked, and the report says `warn` when nothing arrived), error classes (`core.unknown_method`, a Refusal for an unknown command, hostile parameters survive), cancel
+Schemas (for `values` and `overlay`, which the add-in sends, and for the answers it gives to `goals.plan` and `goals.evaluate`, only what it actually sends during the run or a `--script` is checked, and the report says `warn` when nothing arrived), error classes (`core.unknown_method`, a Refusal for an unknown command, hostile parameters survive), cancel
 (a cancellable command ends `core.cancelled` within 2 s), the watchdog's pings (a ping a second, 3 missed, idle and, with `cancel_commands`, while a command runs), shutdown, a closed channel ending the
 process, and a kill and restart. `craft-conform` always runs with Developer add-ins on and tests every declared transport (`--dev` and `--transport` are errors there). A check that cannot apply is `skip`, with the reason; the cancel check needs
 `"cancel_commands": {"<command>": {<long-running params>}}` in a script when the command refuses empty params.
 
 Exit codes: `0` pass, `1` a check failed, `2` bad command line, `3` the add-in could not be started. Use it in CI:
-`craft-conform %A%\hello --json`.
+`craft-conform <folder> --json` (cmd: `%T%\craft-conform %A%\hello --json`).
 
 ## 5. Write your own
 
@@ -156,7 +200,7 @@ You need the SolidCraft build with Craft add-ins (the private demo build; a norm
    opens it. A build started from the demo's `Start SolidCraft demo.cmd` reads the `addins` folder next to it (it
    sets `SOLIDCRAFT_ADDINS`); starting by hand, set `SOLIDCRAFT_ADDINS` to your folder first.
 3. **Copy your folder in**, for example `...\addins\hello\addin.json` and `...\addins\hello\bin\hello-workspace.exe`. Keep it
-   in a folder only you can write to (not OneDrive, not Temp).
+   in a folder only you can write to (not OneDrive; a folder under your profile is best).
 4. **Open the workspace menu.** Your add-in is listed there once it can run, and in Preferences > Add-ins with its status
    (Running / Not running / Not available here, and why). The first start pins it (Developer add-ins).
 5. **After you rebuild** the program or change a file, the folder no longer matches its pin: the launch fails with "changed

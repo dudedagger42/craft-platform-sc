@@ -1,0 +1,24 @@
+{
+  "id": "demo-needs-mesh",
+  "name": "Capability block demo",
+  "platforms": [
+    {
+      "arch": "x86_64",
+      "executable": "bin/craft-echo-addin.exe",
+      "os": "windows"
+    }
+  ],
+  "requires": [
+    {
+      "major": 1,
+      "minor": 0,
+      "name": "core"
+    },
+    {
+      "major": 1,
+      "minor": 0,
+      "name": "mesh"
+    }
+  ],
+  "version": "0.1.0"
+}

@@ -17,7 +17,7 @@ fn host_sim_help() -> String {
     format!(
         "craft-host-sim {VERSION}\n{DRAFT}\n\n\
 A mock Craft host: starts an add-in folder the way SolidCraft does (manifest and trust checks,\n\
-local-1 with the auth handshake, stdio-1 fallback, capability negotiation, watchdog) and lets you\n\
+local-1 with the auth handshake, stdio-1 (the simulator falls back to it), capability negotiation, watchdog) and lets you\n\
 talk to it. Everything is printed as JSON lines on stdout.\n\n\
 USAGE\n\
   craft-host-sim [flags] run <folder>                 interactive: call <method> [json], send, cancel, ...\n\

@@ -1,0 +1,168 @@
+{
+  "description": "A placeholder CAM workspace: setups and operations, nothing machined.",
+  "id": "cam-demo",
+  "name": "CAM demo",
+  "platforms": [
+    {
+      "arch": "x86_64",
+      "executable": "bin/craft-cam-demo.exe",
+      "os": "windows"
+    }
+  ],
+  "requires": [
+    {
+      "major": 1,
+      "minor": 0,
+      "name": "core"
+    },
+    {
+      "major": 0,
+      "minor": 1,
+      "name": "ui"
+    },
+    {
+      "major": 0,
+      "minor": 1,
+      "name": "addin-commands"
+    },
+    {
+      "major": 0,
+      "minor": 1,
+      "name": "workspace"
+    }
+  ],
+  "transports": [
+    "local-1",
+    "stdio-1"
+  ],
+  "version": "0.1.0",
+  "workspaces": [
+    {
+      "icon": "cam",
+      "id": "machining",
+      "name": "CAM demo",
+      "panels": [
+        {
+          "module": "cam-demo.tree",
+          "zone": "left"
+        },
+        {
+          "module": "cam-demo.properties",
+          "zone": "right"
+        }
+      ],
+      "ribbon": [
+        {
+          "groups": [
+            {
+              "commands": [
+                {
+                  "command": "new-setup",
+                  "icon": "",
+                  "title": "New setup"
+                },
+                {
+                  "command": "stock",
+                  "icon": "",
+                  "title": "Stock"
+                }
+              ],
+              "name": "Setup"
+            },
+            {
+              "commands": [
+                {
+                  "command": "tools",
+                  "icon": "",
+                  "title": "Tool library"
+                }
+              ],
+              "name": "Tools"
+            }
+          ],
+          "name": "Setup"
+        },
+        {
+          "groups": [
+            {
+              "commands": [
+                {
+                  "command": "facing",
+                  "icon": "",
+                  "title": "Facing"
+                },
+                {
+                  "command": "contour",
+                  "icon": "",
+                  "title": "2D contour"
+                },
+                {
+                  "command": "pocket",
+                  "icon": "",
+                  "title": "2D pocket"
+                },
+                {
+                  "command": "drill",
+                  "icon": "",
+                  "title": "Drill"
+                }
+              ],
+              "name": "2D"
+            }
+          ],
+          "name": "2D"
+        },
+        {
+          "groups": [
+            {
+              "commands": [
+                {
+                  "command": "adaptive",
+                  "icon": "",
+                  "title": "Adaptive clearing"
+                },
+                {
+                  "command": "parallel",
+                  "icon": "",
+                  "title": "Parallel"
+                },
+                {
+                  "command": "scallop",
+                  "icon": "",
+                  "title": "Scallop"
+                }
+              ],
+              "name": "3D"
+            }
+          ],
+          "name": "3D"
+        },
+        {
+          "groups": [
+            {
+              "commands": [
+                {
+                  "command": "simulate",
+                  "icon": "",
+                  "title": "Simulate"
+                }
+              ],
+              "name": "Check"
+            },
+            {
+              "commands": [
+                {
+                  "command": "post",
+                  "icon": "",
+                  "title": "Post process"
+                }
+              ],
+              "name": "Output"
+            }
+          ],
+          "name": "Actions"
+        }
+      ]
+    }
+  ]
+}

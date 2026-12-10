@@ -21,11 +21,11 @@ Where the protocol is heading (use cases, requirements, layers, the open questio
 | `crates/ui-egui/src/addins/` | the add-in host in SolidCraft (cargo feature `addins`, off by default) |
 | `craft-vendor/` | the Craft platform crates (channel, transport, verify, stdout, add-in SDK, host, testkit, xtask, capability schemas), copied from a private repo at a pinned rev: see `craft-vendor/VENDORED.md` |
 | `addins/fieldcraft/` | the FieldCraft add-in's source (its own Cargo workspace): see `addins/fieldcraft/VENDORED.md` |
-| `addins/demo/` | what the demo package adds: designs, the macOS README and launcher |
+| `addins/demo/` | what the demo packages add: designs, and the Windows (`windows/`) and macOS (`mac/`) README and launcher; the Windows demo add-ins' manifests |
 | `toolkit/` | the add-in toolkit: quickstart, protocol reference, schemas, two example add-ins; its own small workspace on the crates in `craft-vendor/crates/` (SDK `craft-addin`, mock host and conformance suite `craft-host-sim`, `craft-schema`) |
 | `docs/craft/PROTOCOL-DESIGN.md` | the protocol design (draft for the app developers): use cases, layers, open questions, versioning plan |
-| `tools/` | `revendor-craft.sh`, `revendor-fieldcraft.sh`, `package-craft-mac.sh` |
-| `.github/workflows/craft-mac.yml` | builds and packages the macOS demo on GitHub |
+| `tools/` | `revendor-craft.sh`, `revendor-fieldcraft.sh`, `package-craft-win.ps1` (builds and packages the Windows demo), `package-craft-mac.sh` |
+| `.github/workflows/craft-mac.yml` | builds and packages the macOS demo on GitHub, only when you push a `craft-mac-*` tag (or start it by hand); it never touches a release |
 
 `craft-vendor/` and `addins/` are excluded from the SolidCraft workspace, so SolidCraft's fmt,
 clippy and test runs do not touch them. Nothing in this repository depends on another private
@@ -38,6 +38,8 @@ You need Rust through rustup (`rust-toolchain.toml` pins 1.99.1 and installs it)
 a lot of time and disk (the app's own `target` is several GB). Windows 10/11 x64 needs the MSVC build
 tools; macOS needs the Xcode command-line tools (`xcode-select --install`).
 
+The commands below are the same in cmd, PowerShell and a POSIX shell unless two forms are shown.
+
 SolidCraft with the add-in host (the app is built by the same command on both systems):
 
     cargo build --release -p solidcraft --features addins
@@ -47,30 +49,51 @@ The FieldCraft add-in:
 
     cd addins/fieldcraft
     cargo build --release -p fieldcraft-addin
-    # Windows: target\release\fieldcraft-addin.exe     macOS: target/release/fieldcraft-addin
+    cd ../..
+    # Windows: addins\fieldcraft\target\release\fieldcraft-addin.exe     macOS: addins/fieldcraft/target/release/fieldcraft-addin
 
-Tests:
+Tests (each from the repository root; the `cd` lines work in cmd, PowerShell and POSIX shells):
 
     cargo test -p solidcraft-ui-egui --features addins --lib addins::     # the host (26 tests)
-    (cd craft-vendor && cargo test --workspace)                           # channel, transport, verify, host, testkit conformance
-    (cd addins/fieldcraft && cargo test -p fieldcraft-addin)              # the add-in
+    cd craft-vendor
+    cargo test --workspace                                                # channel, transport, verify, host, testkit conformance
+    cd ../toolkit
+    cargo test --workspace                                                # the two example add-ins, each through the conformance suite
+    cd ../addins/fieldcraft
+    cargo test -p fieldcraft-addin                                        # the add-in
+    cd ../..
 
 ### Install an add-in you built
 
 An add-in is a folder with an `addin.json` and its program. SolidCraft looks for add-in folders in
 `SOLIDCRAFT_ADDINS` (a path list: `;` on Windows, `:` on macOS), else in an `addins` folder next to
-the executable. For FieldCraft, make `addins/fieldcraft/` there with `addin.json`
-(from `addins/fieldcraft/apps/fieldcraft-addin/addin.json`, with `platforms` naming your build, and the
-`files` list from `cd craft-vendor && cargo xtask add-files <addin folder>`), `icon.png` and `bin/`.
-`tools/package-craft-mac.sh` does exactly this for macOS; the demo zip below has it done.
-Add-ins you build are unsigned: turn on **Preferences > Add-ins > Developer add-ins**.
+the executable. For FieldCraft, make `addins/fieldcraft/` there. On **Windows**, the exact steps (PowerShell; use a folder under your
+profile, not another drive; `addins/fieldcraft` below is this repository's, `$D` your add-ins folder):
+
+    $D = "$env:USERPROFILE\craft-addins\fieldcraft"
+    New-Item -ItemType Directory -Force "$D\bin" | Out-Null
+    Copy-Item addins\fieldcraft\apps\fieldcraft-addin\addin.json "$D\addin.json"     # already names bin\fieldcraft-addin.exe for Windows x64
+    Copy-Item addins\fieldcraft\assets\app-icon\icon.png "$D\icon.png"
+    Copy-Item addins\fieldcraft\target\release\fieldcraft-addin.exe "$D\bin\"
+    cd craft-vendor
+    cargo xtask add-files "$D"                                                            # writes the `files` list (SHA-256 of each file) into addin.json
+    cd ..
+    $env:SOLIDCRAFT_ADDINS = "$env:USERPROFILE\craft-addins"
+
+`tools\package-craft-win.ps1 -Build` does all of it, builds SolidCraft too and writes the whole demo zip (it also builds
+with `--remap-path-prefix` so the programs carry no paths of the build machine). On **macOS**, `tools/package-craft-mac.sh`
+does the same for the Apple silicon add-in. Add-ins you build are unsigned: turn on **Preferences > Add-ins >
+Developer add-ins**.
 
 ## Run demo 5 (no build)
 
 Download from the release **craft-demo-5-0.60.0** of this repository:
 
-- Windows x64: `craft-platform-demo-5.zip`: unzip into a normal folder (not OneDrive, not a zipped
-  folder), run `Start SolidCraft demo.cmd`.
+- Windows x64: `craft-platform-demo-5.zip`: unzip into a folder under your user folder, for example
+  `C:\Users\<you>\craft-demo` (not on another drive: a folder on `D:\` usually inherits write access for other
+  accounts and the add-in launch check refuses it; not OneDrive, not a zipped folder), run `Start SolidCraft demo.cmd`.
+  It also holds four small demo add-ins (a CAM demo, an Echo add-in and two that show what Preferences > Add-ins says for
+  an add-in that cannot run); the macOS zip has FieldCraft only.
 - macOS Apple silicon: `craft-platform-demo-5-macos-arm64.zip` (unsigned): `xattr -dr com.apple.quarantine`
   on the unzipped folder, run `Start SolidCraft demo.command`. Details in its `README-mac.txt`.
 
@@ -104,23 +127,52 @@ The toolkit is the `toolkit/` folder (its own Cargo workspace; run cargo from th
 | Protocol reference (transport, auth, framing, every capability) and the schemas | `toolkit/PROTOCOL.md`, `toolkit/schemas/` |
 | Two examples that pass `craft-conform`: `hello-workspace`, `results-overlay` | `toolkit/examples/` |
 
-In short:
+In short (build the mock host and the examples in two commands: cargo 1.99 stops on one that names both):
 
+    # macOS / Linux
     cd toolkit
     cargo build -p craft-host-sim
     cargo build -p hello-workspace -p results-overlay
     target/debug/craft-host-sim package examples/hello-workspace --exe target/debug/hello-workspace --out ~/addins/hello
     target/debug/craft-conform ~/addins/hello
 
-(`.exe` on Windows; package under your own profile, not inside this repository: SolidCraft refuses add-in
+    # Windows PowerShell
+    cd toolkit
+    cargo build -p craft-host-sim
+    cargo build -p hello-workspace -p results-overlay
+    target\debug\craft-host-sim.exe package examples\hello-workspace --exe target\debug\hello-workspace.exe --out "$env:USERPROFILE\addins\hello"
+    target\debug\craft-conform.exe "$env:USERPROFILE\addins\hello"
+
+    rem Windows cmd: the same with %USERPROFILE%\addins\hello instead of "$env:USERPROFILE\addins\hello"
+
+(Package under your own profile, not inside this repository: SolidCraft refuses add-in
 folders other accounts can write to.) Then point `SOLIDCRAFT_ADDINS` at the folder that holds your add-in
 folder and turn on **Preferences > Add-ins > Developer add-ins** (add-ins you build are unsigned).
 
 The toolkit also ships as `craft-toolkit-0.1-draft.zip` on the release `craft-demo-5-0.60.0`: a standalone source
 workspace for people who do not need the app. The simulator offers the capability versions of the vendored
-schemas, which is what this app offers; the app's host and the simulator share the same crates. No licence is
-set for the toolkit yet (private draft, do not redistribute). Section 6 of the quickstart (running your
+schemas, which is what this app offers (a test in `craft-host-sim` keeps the schemas and the version constants the app and
+add-ins use equal); the app's host and the simulator share the same crates. **No licence is set for `craft-vendor/`,
+`toolkit/` or `docs/craft/`** (private draft, do not redistribute): the `LICENSE-APACHE` and `LICENSE-MIT` files at the
+root of this repository are SolidCraft's and do not apply to those folders. FieldCraft (`addins/fieldcraft/`) has its own
+`LICENSE-APACHE`, `LICENSE-MIT` and `NOTICE`. Section 6 of the quickstart (running your
 add-in in the app) needs the demo build of this branch.
+
+## Known open items (security)
+
+The transport and trust layer had three security reviews; the findings that were fixed are in the commit history. What
+remains are nits, none of them a way in for another user or a remote machine, all to be fixed before the protocol is frozen:
+
+- Windows: the file open checks for a link by path and then opens following links (two steps). The folder check that runs
+  first closes the gap in practice; the fix is to open the reparse point itself and read its tag from the handle.
+- Linux: the program is held through `/proc/self/fd/N` unless it starts with `#!`; it should be held that way only when it
+  starts with the ELF magic and fall back to the path otherwise (other binfmt_misc types, no `/proc`).
+- Unix: the one-line bootstrap read on the add-in's stdin does not retry after `EINTR`, so a signal at the wrong moment
+  ends the add-in with a start-up error.
+- Windows: the strict resume of the suspended add-in rejects a thread count other than 1, so a thread injected by security
+  software or a debugger makes the launch fail; the detail of that failure should say so.
+- There is no test that shows the checked files stay held until the handshake is done (an add-in that opens its own program
+  for writing in its hello handler should get a sharing violation).
 
 ## Updating the vendored crates
 

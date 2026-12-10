@@ -816,8 +816,8 @@ mod tests {
 
         let list: commands::List = serde_json::from_value(c.ok(commands::LIST, json!({}))).unwrap();
         assert_eq!(list.commands.len(), 3);
-        let r = c.ok(commands::RUN, json!({"name": "greet", "params": {"name": "Gabe"}}));
-        assert_eq!(r, json!({"text": "Hello, Gabe!", "count": 1}));
+        let r = c.ok(commands::RUN, json!({"name": "greet", "params": {"name": "Ada"}}));
+        assert_eq!(r, json!({"text": "Hello, Ada!", "count": 1}));
 
         let s: Snapshot = serde_json::from_value(c.ok(ui::DESCRIBE, json!({"module": "greeter.panel"}))).unwrap();
         assert_eq!(craft_channel::ui::check_tree("greeter.panel", &s.root), Ok(()));

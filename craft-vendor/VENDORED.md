@@ -4,8 +4,9 @@ These are copies, not forks. Do not edit them here without also changing the sou
 (see "Local changes" below).
 
 - Source: private repository `dudedagger42/craft-platform`, branch `craft/toolkit` (merged from `craft/transport`)
-- Rev: `4cf4a850ef22e02cb3175a8bc7020887827953c2` on `craft/toolkit` (= `craft/transport` `82fecca` plus the add-in toolkit: `craft-schema`,
-  `craft-host-sim`, `craft-addin::App`, `toolkit/`; `HostInfo::new` takes the trust policy)
+- Rev: `6c9cbe8c48e5de584b813c2e2f079a400359fd1c` on `craft/toolkit` (= `craft/transport` plus the add-in toolkit: `craft-schema`, `craft-host-sim`,
+  `craft-addin::App`, `toolkit/`). This is the one revision the toolkit documents, the schemas, the simulator and the
+  toolkit zip's `START-HERE.txt` refer to.
   The toolkit itself is not in this folder: `tools/revendor-craft.sh` puts it at `../toolkit/` (its own workspace on these crates)
 - Draft protocol, major 0: it will change. See `../CRAFT-README.md`.
 

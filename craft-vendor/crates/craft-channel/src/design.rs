@@ -17,7 +17,11 @@ use serde::{Deserialize, Serialize};
 pub const DESIGN: &str = "design";
 pub const VALUES: &str = "values";
 pub const MAJOR: u32 = 0;
+/// The minor of `design@0`.
 pub const MINOR: u32 = 2;
+/// The minor of `values@0` (its schema says the same: `capabilities/values/0.json`). It is not `MINOR`:
+/// `design` and `values` are separate capabilities with their own versions.
+pub const VALUES_MINOR: u32 = 1;
 
 pub const BODIES: &str = "design.bodies";
 pub const SELECTION: &str = "design.selection";

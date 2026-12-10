@@ -377,7 +377,7 @@ fn host_info(trust: TrustPolicy, data_dir: Option<PathBuf>) -> HostInfo {
             offer(wire::NAME, wire::MAJOR, wire::MINOR),
             offer(commands::NAME, commands::MAJOR, commands::MINOR),
             offer(design::DESIGN, design::MAJOR, design::MINOR),
-            offer(design::VALUES, design::MAJOR, design::MINOR),
+            offer(design::VALUES, design::MAJOR, design::VALUES_MINOR),
             offer(overlay_wire::OVERLAY, overlay_wire::MAJOR, overlay_wire::MINOR),
             offer(goals_wire::GOALS, goals_wire::MAJOR, goals_wire::MINOR),
             offer(ws_wire::NAME, ws_wire::MAJOR, ws_wire::MINOR),

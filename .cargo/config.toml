@@ -7,7 +7,3 @@ xtask = "run --package xtask --"
 # several app states on their stack overflow and end the whole binary. A value set in the
 # environment wins.
 RUST_MIN_STACK = "8388608"
-
-[net]
-# The private craft-platform dependency (addins feature) is fetched with git and its credentials.
-git-fetch-with-cli = true

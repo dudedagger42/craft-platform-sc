@@ -6,7 +6,7 @@
 
 Licence: to be decided by the owner; private draft, do not redistribute.
 
-Version: the simulator, schemas and reference match craft-platform commit `2ce92bd` (the code the shared SolidCraft branch is vendored at).
+Version: the simulator, schemas and reference match one craft-platform revision, the one recorded in `craft-vendor/VENDORED.md` (in the toolkit zip: `START-HERE.txt`).
 
 An add-in is a separate program SolidCraft starts and talks to over a private channel: it computes, SolidCraft
 draws (panels, a ribbon, colours and overlays on bodies). This toolkit is everything needed to write one,
@@ -15,8 +15,8 @@ try it without SolidCraft, check it, and package it.
 | what | where | for |
 |---|---|---|
 | **QUICKSTART.md** | `toolkit/QUICKSTART.md` | start here: build, run, check, package, install, troubleshoot |
-| **Rust SDK** | `crates/craft-addin` | `craft_addin::App` (closures and typed commands), the `Addin` trait, `serve()`. The crate docs have a 20-line add-in |
-| **`craft-host-sim`** | `crates/craft-host-sim` | a mock SolidCraft: starts your folder the same way (manifest, trust checks, `local-1` with the token handshake, `stdio-1`, negotiation, watchdog); a line REPL (`call <method> <json>`), scripted scenarios, `package` |
+| **Rust SDK** | `craft-vendor/crates/craft-addin` | `craft_addin::App` (closures and typed commands), the `Addin` trait, `serve()`. The crate docs have a 20-line add-in |
+| **`craft-host-sim`** | `craft-vendor/crates/craft-host-sim` | a mock SolidCraft: starts your folder the same way (manifest, trust checks, `local-1` with the token handshake, `stdio-1`, negotiation, watchdog); a line REPL (`call <method> <json>`), scripted scenarios, `package` |
 | **`craft-conform`** | same crate | the conformance suite: handshake, auth, framing, every capability against the schemas, errors, cancel, watchdog, shutdown. Text or `--json`; exit codes for CI |
 | **Schemas** | `toolkit/schemas/` | the capability JSON Schemas (copies of `capabilities/`, kept in step by `cargo xtask toolkit --check`) |
 | **Protocol design (draft)** | `docs/craft/PROTOCOL-DESIGN.md` | where the protocol is heading: use cases, requirements, layers, five open questions, versioning plan |

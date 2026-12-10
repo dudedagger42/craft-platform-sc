@@ -26,5 +26,3 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# Private trial spike only: the Craft add-in contract.
-allow-git = ["https://github.com/dudedagger42/craft-platform"]

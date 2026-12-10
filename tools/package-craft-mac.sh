@@ -42,6 +42,16 @@ cp "$ROOT"/addins/demo/designs/*.solidcraft "$STAGE/designs/"
 cp "$ROOT/addins/demo/mac/Start SolidCraft demo.command" "$STAGE/"; chmod +x "$STAGE/Start SolidCraft demo.command"
 cp "$ROOT/addins/demo/mac/README-mac.txt" "$STAGE/"
 cp "$ROOT/LICENSE-APACHE" "$ROOT/LICENSE-MIT" "$ROOT/LICENSE-BRAND" "$ROOT/NOTICE" "$STAGE/" 2>/dev/null || true
+# FieldCraft's own licence files and the licences of the crates its add-in is built from. (SolidCraft.app carries its
+# own list: Contents/Resources/Licenses.)
+cp "$FC/LICENSE-APACHE" "$STAGE/FieldCraft-LICENSE-APACHE"; cp "$FC/LICENSE-MIT" "$STAGE/FieldCraft-LICENSE-MIT"; cp "$FC/NOTICE" "$STAGE/FieldCraft-NOTICE"
+{
+  echo "Third-party crates the FieldCraft add-in (addins/fieldcraft/bin/fieldcraft-addin) is built from, with the licence"
+  echo "each declares (cargo tree, normal and build dependencies, $TARGET). The licence texts are in each crate's source."
+  echo
+  (cd "$FC" && cargo tree --locked -p fieldcraft-addin --target "$TARGET" -e normal,build --prefix none --format '{p}|{l}' 2>/dev/null) \
+    | sed -E 's/ \(\*\)$//; s/ \([^)]*\)\|/|/; s/^([^ ]+) v([^|]*)\|(.*)$/\1 \2  (\3)/' | sort -u
+} > "$STAGE/THIRD-PARTY-LICENSES-FieldCraft.txt"
 
 # 4. Zip (ditto keeps the executable bits and the app bundle's links).
 (cd "$OUT" && ditto -c -k --keepParent "$NAME" "$NAME.zip")

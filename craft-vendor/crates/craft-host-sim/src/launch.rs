@@ -105,8 +105,8 @@ impl SimHost {
 
     /// Starts the folder. Returns the process and the transport that worked, or the failure and
     /// the transports tried. A `local-1` start that fails for a reason other than trust, auth or a
-    /// block is retried over `stdio-1` when the manifest lists it (the SolidCraft spike does the
-    /// same); the caller must say so loudly, because the add-in's `local-1` path is broken.
+    /// block is retried over `stdio-1` when the manifest lists it (only the simulator does this: SolidCraft
+    /// launches the first transport the manifest lists and does not retry); the caller must say so loudly, because the add-in's `local-1` path is broken.
     pub fn launch(&self, found: &discovery::Discovered) -> Result<(AddinProcess, Transport, Vec<String>), Box<(Failure, Vec<String>)>> {
         let mut spec = match &found.status {
             Status::Available(spec) => spec.clone(),
@@ -221,4 +221,31 @@ pub fn wants_trust_build(f: &Failure) -> bool {
 /// The folder a spec starts in, for messages.
 pub fn spec_executable(spec: &LaunchSpec) -> String {
     spec.executable.display().to_string()
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::offers;
+    use craft_channel::{commands, design, goals, message::core, overlay, ui, workspace};
+
+    /// The versions the channel crate's constants (which SolidCraft offers and add-ins require) say
+    /// are the ones the schema files declare (which the simulator offers and the reference lists).
+    #[test]
+    fn schema_versions_equal_the_channel_constants() {
+        let expected = [
+            (core::NAME, core::MAJOR, core::MINOR),
+            (ui::NAME, ui::MAJOR, ui::MINOR),
+            (commands::NAME, commands::MAJOR, commands::MINOR),
+            (workspace::NAME, workspace::MAJOR, workspace::MINOR),
+            (design::DESIGN, design::MAJOR, design::MINOR),
+            (design::VALUES, design::MAJOR, design::VALUES_MINOR),
+            (overlay::OVERLAY, overlay::MAJOR, overlay::MINOR),
+            (goals::GOALS, goals::MAJOR, goals::MINOR),
+        ];
+        let got: Vec<(String, u32, u32)> = offers().into_iter().map(|c| (c.name, c.major, c.minor)).collect();
+        for (name, major, minor) in expected {
+            assert!(got.contains(&(name.to_owned(), major, minor)), "{name}@{major}.{minor} is not what the schema says: {got:?}");
+        }
+        assert_eq!(got.len(), expected.len());
+    }
 }
