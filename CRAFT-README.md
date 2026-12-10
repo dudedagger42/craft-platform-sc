@@ -90,7 +90,7 @@ Developer add-ins**.
 Download from the release **craft-demo-5-0.60.0** of this repository:
 
 - Windows x64: `craft-platform-demo-5.zip`: unzip into a folder under your user folder, for example
-  `C:\Users\<you>\craft-demo` (not on another drive: a folder on `D:\` usually inherits write access for other
+  `%USERPROFILE%\craft-demo` (not on another drive: a folder on `D:\` usually inherits write access for other
   accounts and the add-in launch check refuses it; not OneDrive, not a zipped folder), run `Start SolidCraft demo.cmd`.
   It also holds four small demo add-ins (a CAM demo, an Echo add-in and two that show what Preferences > Add-ins says for
   an add-in that cannot run); the macOS zip has FieldCraft only.

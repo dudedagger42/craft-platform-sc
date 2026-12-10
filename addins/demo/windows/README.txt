@@ -4,7 +4,7 @@ The Craft add-in protocol is a DRAFT (major 0): it will change, and add-ins buil
 build will need rebuilding. FieldCraft is included only as a reference add-in: judge the protocol
 and the toolkit, not FieldCraft's UI or features.
 
-1. UNZIP INTO A FOLDER UNDER YOUR USER FOLDER, for example C:\Users\<you>\craft-demo. Not on
+1. UNZIP INTO A FOLDER UNDER YOUR USER FOLDER, for example %USERPROFILE%\craft-demo. Not on
    another drive (a folder on D:\ or another data drive usually inherits write permission for
    "Authenticated Users", and SolidCraft's add-in launch check refuses an add-in folder that other
    accounts can write to: FieldCraft would show "Not available" and not start). Not into OneDrive,
