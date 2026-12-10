@@ -15,8 +15,11 @@ use std::io;
 /// - Inside a PID namespace where the host is outside it, `expected_parent` as the host sees it may differ from what
 ///   this process sees; pass `None` there to skip the check.
 ///
-/// Other Unix (macOS, BSDs) has no such facility: this does nothing and returns `Ok`. There the add-in relies on
-/// end of stream on the channel, which the OS delivers when the host dies.
+/// Other Unix (macOS, BSDs) has no such facility: a watcher thread polls the parent pid (`expected_parent`, or the
+/// parent at the time of the call) every 250 ms and exits the process when it changes, which is how an orphan is
+/// seen there. End of stream on the channel normally ends the add-in first, but a descriptor leaked into another
+/// process can hold a pipe open after the host died (seen on macOS runners with parallel spawns), and then only this
+/// ends it.
 pub fn die_with_parent(expected_parent: Option<u32>) -> io::Result<()> {
     imp(expected_parent)
 }
@@ -37,7 +40,25 @@ fn imp(expected_parent: Option<u32>) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn imp(_expected_parent: Option<u32>) -> io::Result<()> {
+fn imp(expected_parent: Option<u32>) -> io::Result<()> {
+    let parent = std::os::unix::process::parent_id();
+    if let Some(expected) = expected_parent
+        && parent != expected
+    {
+        return Err(io::Error::new(io::ErrorKind::NotConnected, "the parent process is already gone"));
+    }
+    // Already adopted by init (or launched by it): there is no parent to watch.
+    if parent <= 1 {
+        return Ok(());
+    }
+    std::thread::Builder::new().name("craft-parent-watch".into()).spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if std::os::unix::process::parent_id() != parent {
+                std::process::exit(0);
+            }
+        }
+    })?;
     Ok(())
 }
 
