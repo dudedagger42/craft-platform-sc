@@ -223,6 +223,11 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
             app.addins.page_note = Some(tr!("addins.updated").into());
         }
         Some(Act::Stop(id)) => super::stop(app, &id),
+        Some(Act::ForgetPin(id)) => {
+            super::stop(app, &id);
+            super::forget_pin(app, &id);
+            app.addins.page_note = Some(tr!("addins.pin_forgotten").into());
+        }
         Some(Act::Standalone(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
         Some(Act::Folder(dir)) => {
             if let Some(show) = &app.services.show_in_folder {
@@ -267,6 +272,8 @@ fn card(app: &mut SolveApp, ui: &mut egui::Ui, d: &Discovered, m: &craft_addin_h
         .max_by(|a, b| if newer(version(a), version(b)) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less })
         .cloned();
     let running = app.addins.running.get(&id).is_some_and(|r| r.stopped.is_none());
+    let developer = app.addins.settings.developer_addins;
+    let pinned = app.addins.pins.lock().is_ok_and(|p| p.get(&id).is_some());
     let (status, tone) = state(app, d, &id);
     let reason = match &d.status {
         Status::Blocked(f) => Some(f.message().to_owned()),
@@ -325,6 +332,14 @@ fn card(app: &mut SolveApp, ui: &mut egui::Ui, d: &Discovered, m: &craft_addin_h
                         if stop.clicked() {
                             act = Some(Act::Stop(id.clone()));
                         }
+                        if developer && pinned {
+                            let forget = ui_kit::icon_label_button(ui, tr!("addins.forget_pin"), "reload", true, false)
+                                .backing_on_hover_text(tr!("addins.forget_pin_help"));
+                            crate::scenario::publish_target(&format!("prefs:addin:{id}:forget_pin"), forget.rect);
+                            if forget.clicked() {
+                                act = Some(Act::ForgetPin(id.clone()));
+                            }
+                        }
                         if !m.standalone.is_empty() {
                             let app_button = ui_kit::icon_label_button(ui, tr!("addins.standalone"), "window_other", true, false);
                             crate::scenario::publish_target(&format!("prefs:addin:{id}:standalone"), app_button.rect);
@@ -368,6 +383,8 @@ enum Act {
     Rescan,
     Update(String, PathBuf),
     Stop(String),
+    /// Developer add-ins: drop the stored pin so the next launch pins what the folder holds now.
+    ForgetPin(String),
     Standalone(String),
     Folder(PathBuf),
     Confirm(String),

@@ -1416,7 +1416,7 @@ dependencies = [
 [[package]]
 name = "craft-addin"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=85ea4fe96628451431d2508b006105344ddcd173#85ea4fe96628451431d2508b006105344ddcd173"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=010713228b283e96548fc5ec066a64d43443880b#010713228b283e96548fc5ec066a64d43443880b"
 dependencies = [
  "craft-channel",
  "craft-stdout",
@@ -1429,7 +1429,7 @@ dependencies = [
 [[package]]
 name = "craft-addin-host"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=85ea4fe96628451431d2508b006105344ddcd173#85ea4fe96628451431d2508b006105344ddcd173"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=010713228b283e96548fc5ec066a64d43443880b#010713228b283e96548fc5ec066a64d43443880b"
 dependencies = [
  "craft-channel",
  "craft-transport",
@@ -1442,13 +1442,14 @@ dependencies = [
 [[package]]
 name = "craft-channel"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=85ea4fe96628451431d2508b006105344ddcd173#85ea4fe96628451431d2508b006105344ddcd173"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=010713228b283e96548fc5ec066a64d43443880b#010713228b283e96548fc5ec066a64d43443880b"
 dependencies = [
  "hmac",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -1489,7 +1490,7 @@ dependencies = [
 [[package]]
 name = "craft-stdout"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=85ea4fe96628451431d2508b006105344ddcd173#85ea4fe96628451431d2508b006105344ddcd173"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=010713228b283e96548fc5ec066a64d43443880b#010713228b283e96548fc5ec066a64d43443880b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -1498,7 +1499,7 @@ dependencies = [
 [[package]]
 name = "craft-transport"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=85ea4fe96628451431d2508b006105344ddcd173#85ea4fe96628451431d2508b006105344ddcd173"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=010713228b283e96548fc5ec066a64d43443880b#010713228b283e96548fc5ec066a64d43443880b"
 dependencies = [
  "getrandom 0.3.4",
  "libc",
@@ -1508,7 +1509,7 @@ dependencies = [
 [[package]]
 name = "craft-verify"
 version = "0.1.0"
-source = "git+https://github.com/dudedagger42/craft-platform?rev=85ea4fe96628451431d2508b006105344ddcd173#85ea4fe96628451431d2508b006105344ddcd173"
+source = "git+https://github.com/dudedagger42/craft-platform?rev=010713228b283e96548fc5ec066a64d43443880b#010713228b283e96548fc5ec066a64d43443880b"
 dependencies = [
  "ed25519-dalek",
  "libc",

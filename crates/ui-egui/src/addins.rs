@@ -344,6 +344,19 @@ fn trust_of(state: &State) -> TrustPolicy {
     trust
 }
 
+/// Developer add-ins are pinned by what their folder holds at first use; after a rebuild the pin
+/// no longer matches, so this drops it and the next launch pins the new build.
+fn forget_pin(app: &mut SolveApp, id: &str) {
+    if let Ok(mut pins) = app.addins.pins.lock() {
+        pins.remove(id);
+        if let Some(path) = pins_path(app.addins.settings_path.as_deref())
+            && let Err(e) = pins.save(&path)
+        {
+            log::warn!("add-ins: pins not saved to {}: {e}", path.display());
+        }
+    }
+}
+
 fn pins_path(settings: Option<&Path>) -> Option<PathBuf> {
     settings.and_then(Path::parent).map(|d| d.join("addin-pins.json"))
 }
@@ -366,7 +379,6 @@ fn host_info(trust: TrustPolicy) -> HostInfo {
         limits: Limits::default(),
         watchdog: Watchdog::default(),
         trust,
-        observe_endpoint: None,
     }
 }
 
