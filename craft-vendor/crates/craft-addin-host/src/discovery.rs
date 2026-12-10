@@ -251,8 +251,13 @@ fn status(dir: &Path, m: &Manifest, manifest_bytes: Vec<u8>, here: &Platform, of
     })
 }
 
-/// `rel` joined to `dir`, refused if it is absolute or climbs out.
+/// `rel` joined to `dir`, refused if it is absolute or climbs out. A manifest is read on every
+/// platform, so the Windows forms (`C:/x`, `\\host\x`, `a\..\b`) are refused on all of them: `std::path` only
+/// knows a drive prefix on Windows.
 fn inside(dir: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.contains(':') || rel.contains('\\') {
+        return None;
+    }
     let rel = Path::new(rel);
     let plain = rel.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
     (plain && !rel.as_os_str().is_empty()).then(|| dir.join(rel))
@@ -317,6 +322,15 @@ mod tests {
             Status::Blocked(f) => f,
             Status::Available(s) => panic!("available: {s:?}"),
         }
+    }
+
+    #[test]
+    fn inside_refuses_windows_and_absolute_and_climbing_paths_on_every_os() {
+        let dir = Path::new("addin");
+        for bad in ["", "../evil.exe", "a/../../b", "/etc/x", "C:/Windows/notepad.exe", "C:x", "\\\\host\\share\\x", "bin\\..\\..\\x", "bin/a:stream"] {
+            assert!(inside(dir, bad).is_none(), "{bad:?} must be refused");
+        }
+        assert_eq!(inside(dir, "bin/demo.exe"), Some(dir.join("bin/demo.exe")));
     }
 
     #[test]

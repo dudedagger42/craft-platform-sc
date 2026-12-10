@@ -1,11 +1,11 @@
 # craft-vendor: the Craft add-in platform crates
 
 These are copies, not forks. Do not edit them here without also changing the source repository
-(see "Local changes" below; there are none at the time of writing).
+(see "Local changes" below).
 
 - Source: private repository `dudedagger42/craft-platform`, branch `craft/transport`
-- Rev: `2ce92bd61fb6118e30908aed625fdbe71b22da39` (one reviewed commit after `9341b9e`: craft-verify
-  accepts an OWNER RIGHTS ACE only when the owner is trusted)
+- Rev: `6f788ba1e02204c09ea27856cc002dc0be5c806e` = `2ce92bd` (one reviewed commit after `9341b9e`: craft-verify
+  accepts an OWNER RIGHTS ACE only when the owner is trusted) plus one macOS fix (below)
 - Draft protocol, major 0: it will change. See `../CRAFT-README.md`.
 
 What is here: `crates/` (craft-channel, craft-transport, craft-verify, craft-stdout, craft-addin,
@@ -35,4 +35,7 @@ build with `--features addins`, run the tests above, and update the rev here.
 
 ## Local changes
 
-None. (Fixes found on macOS are made upstream first, in `craft/transport`, then re-vendored.)
+None against the rev above. The one change since `2ce92bd` is upstream commit `6f788ba`: a manifest
+path with a drive letter, a backslash or a colon is refused on every OS (`discovery::inside`; the first
+macOS run found `C:/...` passing as a relative path there). Fixes found on macOS are made upstream
+first, in `craft/transport`, then re-vendored.
