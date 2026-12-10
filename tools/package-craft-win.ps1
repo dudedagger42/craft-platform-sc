@@ -117,8 +117,11 @@ New-AddinFolder "demo-platform-block" (Join-Path $demo "windows\addins\demo-plat
 
 # Designs, launcher, README.
 Copy-Item (Join-Path $demo "designs\*.solidcraft") (Join-Path $Stage "designs")
-Copy-Item (Join-Path $demo "windows\README.txt") $Stage
-Copy-Item (Join-Path $demo "windows\Start SolidCraft demo.cmd") $Stage
+# Both are text for Notepad and cmd.exe: write them with CRLF line ends whatever the checkout has.
+foreach ($f in "README.txt", "Start SolidCraft demo.cmd") {
+  $text = [System.IO.File]::ReadAllText((Join-Path $demo "windows\$f")) -replace "`r?`n", "`r`n"
+  [System.IO.File]::WriteAllText((Join-Path $Stage $f), $text, (New-Object System.Text.UTF8Encoding($false)))
+}
 
 # FieldCraft's licence files and the licences of the crates the add-in is built from (cargo tree: normal and build
 # dependencies for Windows x64).
