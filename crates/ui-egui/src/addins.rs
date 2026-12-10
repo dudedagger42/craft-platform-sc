@@ -12,6 +12,7 @@
 pub(crate) mod bridge;
 pub(crate) mod overlay;
 pub(crate) mod settings;
+pub(crate) mod sweep;
 pub(crate) mod workspace;
 
 use std::collections::BTreeMap;
@@ -23,6 +24,7 @@ use std::time::{Duration, Instant};
 use craft_addin_host::craft_channel::commands::{self, CommandSpec};
 use craft_addin_host::craft_channel::design::{self, FacePick};
 use craft_addin_host::craft_channel::frame::Limits;
+use craft_addin_host::craft_channel::goals as goals_wire;
 use craft_addin_host::craft_channel::message::core::{self, CapabilityVersion, Product};
 use craft_addin_host::craft_channel::message::{Class, Failure};
 use craft_addin_host::craft_channel::overlay as overlay_wire;
@@ -60,6 +62,10 @@ pub(crate) struct State {
     /// counter that tells the scene they changed.
     overlays: Vec<overlay::Overlay>,
     overlay_counter: u64,
+    /// The goals run of each add-in (the table stays after it ends, until the next run), and the
+    /// counter that names runs.
+    pub(crate) sweeps: BTreeMap<String, sweep::Sweep>,
+    goal_runs: u32,
     timing: Option<Timing>,
     /// Woken from the channel threads when an add-in sends something.
     ctx: Option<egui::Context>,
@@ -204,6 +210,11 @@ struct Running {
     stopped: Option<String>,
     sent: Sent,
     progress: Option<String>,
+    /// Requests of a goals run in flight, by id.
+    goal_pending: BTreeMap<u64, Pending>,
+    /// The parameter list last sent as `goals.parameters`, and the history depth it was read at.
+    params_sent: Option<Vec<goals_wire::Parameter>>,
+    params_mark: Option<(usize, usize)>,
     /// When the user left its workspace; `None` while it is open.
     left_at: Option<Instant>,
 }
@@ -331,6 +342,7 @@ fn host_info() -> HostInfo {
             offer(design::DESIGN, design::MAJOR, design::MINOR),
             offer(design::VALUES, design::MAJOR, design::MINOR),
             offer(overlay_wire::OVERLAY, overlay_wire::MAJOR, overlay_wire::MINOR),
+            offer(goals_wire::GOALS, goals_wire::MAJOR, goals_wire::MINOR),
             offer(ws_wire::NAME, ws_wire::MAJOR, ws_wire::MINOR),
         ],
         limits: Limits::default(),
@@ -602,6 +614,9 @@ fn adopt(app: &mut SolveApp, id: &str, starting: Starting, started: Started) {
         stopped: None,
         sent: Sent::default(),
         progress: None,
+        goal_pending: BTreeMap::new(),
+        params_sent: None,
+        params_mark: None,
         left_at: if open.is_some() { None } else { Some(Instant::now()) },
     };
     if let Some(p) = running.sup.current() {
@@ -664,6 +679,9 @@ fn stop(app: &mut SolveApp, id: &str) {
     if app.addins.field.as_ref().is_some_and(|f| f.addin == id) {
         app.addins.field = None;
     }
+    if let Some(sw) = app.addins.sweeps.get_mut(id) {
+        sw.interrupted(&mut NoPort, "the add-in was stopped");
+    }
     clear_overlays(&mut app.addins, id, None);
     let name = installed(app).into_iter().find(|d| id_of(d) == Some(id)).map(name_of).unwrap_or_default();
     set_notes(app, id, Some(tr!("addins.stopped", name = &name)), true);
@@ -683,6 +701,11 @@ fn settings_changed(app: &mut SolveApp) {
 }
 
 fn run_command(app: &mut SolveApp, id: &str, command: &str) {
+    match command {
+        "goals-run" => return start_sweep(app, id),
+        "goals-apply" => return apply_best(app, id),
+        _ => {}
+    }
     let Some(r) = app.addins.running.get_mut(id) else { return };
     // The command acts on the selection the user sees now, which may be newer than the last
     // frame's sync.
@@ -693,6 +716,113 @@ fn run_command(app: &mut SolveApp, id: &str, command: &str) {
     r.inflight.push((Req::Command(title), pending));
     if let Some(t) = app.addins.timing.as_mut().filter(|t| t.addin == id && t.first_command.is_none()) {
         t.first_command = Some(Instant::now());
+    }
+}
+
+/// The add-in's process as the sweep driver's port.
+struct ProcPort<'a> {
+    process: &'a AddinProcess,
+    pending: &'a mut BTreeMap<u64, Pending>,
+}
+
+impl sweep::Port for ProcPort<'_> {
+    fn request(&mut self, method: &str, params: Value) -> u64 {
+        let p = self.process.request(method, &params);
+        let id = p.id;
+        self.pending.insert(id, p);
+        id
+    }
+    fn poll(&mut self, ticket: u64) -> Option<sweep::Answer> {
+        let result = self.pending.get(&ticket)?.try_take()?;
+        self.pending.remove(&ticket);
+        Some(match result {
+            Ok(v) => sweep::Answer::Ok(v),
+            Err(f) if f.class() == Class::Stopped => sweep::Answer::Stopped,
+            Err(f) => sweep::Answer::Refused(f.message().to_owned()),
+        })
+    }
+    fn notify(&mut self, method: &str, params: Value) {
+        let _ = self.process.conn.notify(method, &params);
+    }
+    fn cancel(&mut self, ticket: u64) {
+        self.pending.remove(&ticket);
+        self.process.conn.cancel(ticket);
+    }
+}
+
+/// A port with nobody behind it (the add-in is gone): requests are never answered.
+struct NoPort;
+
+impl sweep::Port for NoPort {
+    fn request(&mut self, _: &str, _: Value) -> u64 {
+        0
+    }
+    fn poll(&mut self, _: u64) -> Option<sweep::Answer> {
+        None
+    }
+    fn notify(&mut self, _: &str, _: Value) {}
+    fn cancel(&mut self, _: u64) {}
+}
+
+/// The ribbon's Run goals: a run on a copy of the design as it is now.
+fn start_sweep(app: &mut SolveApp, id: &str) {
+    if app.addins.sweeps.get(id).is_some_and(|s| s.active()) {
+        app.set_status("A goals run is already going: stop it first.", true);
+        return;
+    }
+    let Some(r) = app.addins.running.get_mut(id) else { return };
+    sync_design(&app.session, r);
+    let Some(process) = r.sup.current() else { return };
+    if process.negotiated.minor(goals_wire::GOALS, goals_wire::MAJOR).is_none() {
+        app.set_status("This add-in does not offer goals.", true);
+        return;
+    }
+    app.addins.goal_runs += 1;
+    let run = format!("g-{:04}", app.addins.goal_runs);
+    let mark = (app.session.undo.len(), app.session.redo.len());
+    let mut port = ProcPort { process, pending: &mut r.goal_pending };
+    let sw = sweep::Sweep::start(id, &run, app.session.scratch(), mark, &mut port);
+    app.addins.sweeps.insert(id.to_owned(), sw);
+}
+
+/// The ribbon's Apply best: one parameter change on the design (one undo step); the design then
+/// differs from what the add-in solved, which it notices through the new bodies.
+fn apply_best(app: &mut SolveApp, id: &str) {
+    let Some(sw) = app.addins.sweeps.get(id) else { return };
+    match sw.apply_best() {
+        Ok((name, expression)) => match app.run("parameters.change", json!({"name": name, "expression": expression})) {
+            Ok(_) => {
+                if let Some(sw) = app.addins.sweeps.get_mut(id) {
+                    sw.applied = true;
+                }
+                app.set_status(format!("{name} set to {expression}"), false);
+            }
+            Err(e) => app.set_status(e, true),
+        },
+        Err(why) => app.set_status(why, true),
+    }
+}
+
+/// Moves every sweep along: answers, finished rebuilds, the next point. A sweep whose add-in
+/// exited is interrupted (its table stays).
+fn pump_sweeps(app: &mut SolveApp) {
+    let mark = (app.session.undo.len(), app.session.redo.len());
+    for (id, sw) in app.addins.sweeps.iter_mut() {
+        if !sw.active() {
+            continue;
+        }
+        match app.addins.running.get_mut(id) {
+            Some(r) if r.stopped.is_none() => {
+                let Some(process) = r.sup.current() else { continue };
+                let mut port = ProcPort { process, pending: &mut r.goal_pending };
+                sw.pump(&mut port, mark);
+            }
+            Some(r) => {
+                let reason = r.stopped.clone().unwrap_or_default();
+                sw.interrupted(&mut NoPort, &reason);
+            }
+            None => sw.interrupted(&mut NoPort, "the add-in is not running"),
+        }
     }
 }
 
@@ -772,6 +902,7 @@ fn wire_body(b: &solidcraft_engine::doc::ModelBody, mesh: &solidcraft_engine::ge
 
 /// Sends the closed bodies and the face selection, each only when it changed.
 fn sync_design(session: &solidcraft_engine::Session, running: &mut Running) {
+    send_parameters(session, running);
     let Some(process) = running.sup.current() else { return };
     let st = crate::open_meshing::session_world(session);
     let shown: Vec<&solidcraft_engine::doc::ModelBody> = st.bodies.iter().filter(|b| b.is_closed()).take(16).collect();
@@ -814,6 +945,45 @@ fn sync_design(session: &solidcraft_engine::Session, running: &mut Running) {
     if running.sent.selection.as_ref() != Some(&now) {
         let _ = process.conn.notify(design::SELECTION, &design::Selection { faces: now.0.clone(), points: now.1.clone() });
         running.sent.selection = Some(now);
+    }
+}
+
+/// The design's parameters as `goals.parameters`, sent when the list changes (and read only when
+/// the history depth did): user and feature and sketch ones, user ones first.
+fn send_parameters(session: &solidcraft_engine::Session, running: &mut Running) {
+    let Some(process) = running.sup.current() else { return };
+    if process.negotiated.minor(goals_wire::GOALS, goals_wire::MAJOR).is_none() {
+        return;
+    }
+    let mark = (session.undo.len(), session.redo.len());
+    if running.params_mark == Some(mark) {
+        return;
+    }
+    running.params_mark = Some(mark);
+    let source = |s: &str| match s {
+        "user" => Some(goals_wire::Source::User),
+        "feature" => Some(goals_wire::Source::Feature),
+        "sketch" => Some(goals_wire::Source::Sketch),
+        _ => None,
+    };
+    let mut list: Vec<goals_wire::Parameter> = session
+        .doc
+        .param_rows()
+        .into_iter()
+        .filter(|r| r.error.is_none() && r.text.is_none())
+        .filter_map(|r| {
+            Some(goals_wire::Parameter { name: r.name, expression: r.expression, value: r.value?, unit: r.unit, source: source(r.source)? })
+        })
+        .take(goals_wire::MAX_PARAMETERS)
+        .collect();
+    list.sort_by_key(|p| match p.source {
+        goals_wire::Source::User => 0,
+        goals_wire::Source::Feature => 1,
+        goals_wire::Source::Sketch => 2,
+    });
+    if running.params_sent.as_ref() != Some(&list) {
+        let _ = process.conn.notify(goals_wire::PARAMETERS, &goals_wire::Parameters { parameters: list.clone() });
+        running.params_sent = Some(list);
     }
 }
 
@@ -1109,6 +1279,7 @@ pub(crate) fn tick(app: &mut SolveApp) {
         let sent = app.addins.running.get(&id).map(|r| r.sent.bodies.clone()).unwrap_or_default();
         apply_overlay(&mut app.addins, &id, &method, params, &sent);
     }
+    pump_sweeps(app);
     prune_overlays(app);
     for (text, error) in messages {
         app.set_status(text, error);
@@ -1210,10 +1381,53 @@ pub(crate) fn show(app: &mut SolveApp, ctx: &egui::Context) {
     report_timing(app, false);
     show_jobs(app, ctx);
     show_legend(app, ctx);
+    show_goals(app, ctx);
 }
 
 /// A line per add-in with a command running, with Stop: the solve goes on when the user leaves
 /// the workspace.
+/// The Goals table and chart, docked along the bottom of the view while the add-in's workspace
+/// is open (not floating: it has the view's width and sits on its bottom edge).
+fn show_goals(app: &mut SolveApp, ctx: &egui::Context) {
+    let Some(id) = workspace::active_addin(app).map(str::to_owned) else { return };
+    let Some(sw) = app.addins.sweeps.get(&id) else { return };
+    if sw.plan.is_none() && !sw.active() && sw.end.as_ref().is_none_or(|e| e.message.is_none()) {
+        return;
+    }
+    if sw.active() {
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+    let middle = app.viewport.layout.as_ref().map_or_else(|| ctx.content_rect(), |l| l.middle);
+    let mut act = sweep::PanelAction::default();
+    egui::Area::new(egui::Id::unique("craft-addin-goals"))
+        .fixed_pos(egui::pos2(middle.left(), middle.bottom()))
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .show(ctx, |ui| {
+            let frame = egui::Frame::popup(ui.style()).corner_radius(0.0).show(ui, |ui| {
+                ui.set_width((middle.width() - 20.0).max(300.0));
+                act = sweep::panel(ui, sw);
+            });
+            crate::scenario::publish_target("addin:goals-panel", frame.response.rect);
+        });
+    if act.stop {
+        let process = app.addins.running.get_mut(&id).filter(|r| r.stopped.is_none());
+        if let (Some(sw), Some(r)) = (app.addins.sweeps.get_mut(&id), process)
+            && let Some(process) = r.sup.current()
+        {
+            let mut port = ProcPort { process, pending: &mut r.goal_pending };
+            sw.stop(&mut port);
+        } else if let Some(sw) = app.addins.sweeps.get_mut(&id) {
+            sw.stop(&mut NoPort);
+        }
+    }
+    if act.apply {
+        apply_best(app, &id);
+    }
+    if let Some(text) = act.copy {
+        ctx.copy_text(text);
+    }
+}
+
 fn show_jobs(app: &mut SolveApp, ctx: &egui::Context) {
     let jobs: Vec<(String, String, u64)> = app
         .addins
@@ -1420,6 +1634,50 @@ mod tests {
         h.app.run("solid.box", json!({"length": 40, "width": 20, "height": 20, "body_name": "Block"})).unwrap();
         h.frames(2);
         (h, root)
+    }
+
+    /// M6: a finished goals run is docked along the bottom of the view while the workspace is
+    /// open (table, chart, Apply best), and Apply best is one parameter change on the design.
+    /// (The panel is egui, which only a window renders: the headless harness checks its place and
+    /// its buttons; the shot is taken from the running app.)
+    #[test]
+    fn a_finished_run_is_docked_with_its_table_and_apply_best_is_one_parameter_change() {
+        use sweep::tests::{Fake, drive, plan};
+        let mut h = crate::scenario::Harness::new();
+        h.app.home.open = false;
+        h.call("ui.resize", json!({"width": 1400, "height": 900}));
+        let root = install_three(&mut h);
+        h.app.run("parameters.add", json!({"name": "t", "expression": "8 mm"})).unwrap();
+        h.app.run("solid.box", json!({"length": 60, "width": 40, "height": "t", "corner": [0, 0, 0], "name": "Plate"})).unwrap();
+        h.app.run("solid.box", json!({"length": "t", "width": 40, "height": 50, "corner": [0, 0, 0], "operation": "join"})).unwrap();
+        h.frames(2);
+        workspace::enter(&mut h.app, "addin:field/study").unwrap();
+        let mut port = Fake::new(plan(json!({"values": [4.0, 5.0, 6.0, 8.0, 10.0]})));
+        let mark = (h.app.session.undo.len(), h.app.session.redo.len());
+        let mut run = sweep::Sweep::start("field", "g-1", h.app.session.scratch(), mark, &mut port);
+        drive(&mut run, &mut port, &h.app.session);
+        assert_eq!((run.rows.len(), run.end.as_ref().map(|e| e.status)), (5, Some(goals_wire::EndStatus::Done)));
+        h.app.addins.sweeps.insert("field".into(), run);
+        h.frames(3);
+        let panel = rect_of("addin:goals-panel").expect("the Goals panel is drawn");
+        let view = h.app.viewport.layout.as_ref().unwrap().middle;
+        assert!(
+            panel.width() > view.width() * 0.8 && (panel.bottom() - view.bottom()).abs() < 4.0,
+            "{panel:?} along the view's bottom edge {view:?}"
+        );
+        assert!(rect_of("addin:goals-apply").is_some() && rect_of("addin:goals-copy").is_some() && rect_of("addin:goals-stop").is_none());
+        // Apply best: one undo step, the parameter at its best value (5 mm: nearest the limit).
+        let undo = h.app.session.undo.len();
+        h.step(&json!({"click": {"handle": "addin:goals-apply"}})).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.session.undo.len(), undo + 1);
+        assert_eq!(h.app.session.doc.param("t").map(|p| p.expr.clone()).as_deref(), Some("5 mm"));
+        assert!(h.app.addins.sweeps["field"].applied);
+        // Left again: the panel is gone with the workspace.
+        let _ = workspace::leave_best_effort(&mut h.app);
+        h.frames(2);
+        assert!(rect_of("addin:goals-panel").is_none());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// M4 (host): a picked face gives the add-in a point with the surface's outward normal, and a
