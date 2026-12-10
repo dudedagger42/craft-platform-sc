@@ -1247,6 +1247,7 @@
   "addins.policy.at_startup": "Start with SolidCraft",
   "addins.policy.keep_running": "Keep running while SolidCraft is open",
   "addins.policy.when_open": "When its workspace is open",
+  "addins.trust_build": "Trust this build",
   "addins.forget_pin": "Forget pin",
   "addins.forget_pin_help": "Developer add-ins: after you rebuild the add-in, forget its pin so the next start pins the new build.",
   "addins.pin_forgotten": "Pin forgotten. The add-in is pinned again the next time it starts.",

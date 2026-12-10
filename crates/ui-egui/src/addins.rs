@@ -27,6 +27,7 @@ use craft_addin_host::craft_channel::frame::Limits;
 use craft_addin_host::craft_channel::goals as goals_wire;
 use craft_addin_host::craft_channel::message::core::{self, CapabilityVersion, Product};
 use craft_addin_host::craft_channel::message::{Class, Failure};
+use craft_addin_host::craft_channel::Remedy;
 use craft_addin_host::craft_channel::overlay as overlay_wire;
 use craft_addin_host::craft_channel::ui::{self as wire, ModuleDecl, Snapshot};
 use craft_addin_host::craft_channel::workspace::{self as ws_wire, Workspace};
@@ -357,11 +358,16 @@ fn forget_pin(app: &mut SolveApp, id: &str) {
     }
 }
 
+/// Where add-ins may write: `add-ins-data` beside the settings; the host makes one folder per add-in.
+fn data_dir_of(state: &State) -> Option<PathBuf> {
+    state.settings_path.as_deref().and_then(Path::parent).map(|d| d.join("addins-data"))
+}
+
 fn pins_path(settings: Option<&Path>) -> Option<PathBuf> {
     settings.and_then(Path::parent).map(|d| d.join("addin-pins.json"))
 }
 
-fn host_info(trust: TrustPolicy) -> HostInfo {
+fn host_info(trust: TrustPolicy, data_dir: Option<PathBuf>) -> HostInfo {
     let offer = |name: &str, major, minor| CapabilityVersion { name: name.into(), major, minor };
     HostInfo {
         product: Product { id: "solidcraft".into(), name: "SolidCraft".into(), version: env!("CARGO_PKG_VERSION").into() },
@@ -379,6 +385,7 @@ fn host_info(trust: TrustPolicy) -> HostInfo {
         limits: Limits::default(),
         watchdog: Watchdog::default(),
         trust,
+        data_dir,
     }
 }
 
@@ -391,7 +398,7 @@ fn roots() -> Vec<PathBuf> {
 
 fn rescan(state: &mut State) {
     state.roots = roots();
-    state.found = discover(&state.roots, &HostInfo::platform_here(), &host_info(TrustPolicy::off()).offers);
+    state.found = discover(&state.roots, &HostInfo::platform_here(), &host_info(TrustPolicy::off(), None).offers);
     state.logos = read_logos(&state.found);
     if !state.scanned {
         state.settings_path = settings::path(&state.roots);
@@ -539,7 +546,7 @@ fn launch(app: &mut SolveApp, id: &str) {
     let (tx, rx) = mpsc::channel();
     let thread_spec = spec.clone();
     let wake = app.addins.ctx.clone();
-    let info = host_info(trust_of(&app.addins));
+    let info = host_info(trust_of(&app.addins), data_dir_of(&app.addins));
     let started = std::thread::Builder::new().name(format!("craft-addin-start-{id}")).spawn(move || {
         let _ = tx.send(start_process(&thread_spec, &info, wake.clone()));
         if let Some(ctx) = wake {
@@ -593,10 +600,48 @@ fn poll_starting(app: &mut SolveApp) {
         match result {
             Ok(started) => adopt(app, &id, starting, started),
             Err(f) => {
+                // A developer add-in that changed since it was allowed: offer to trust this build.
+                let changed = matches!(&f, Failure::Block { remedy: Some(Remedy::TrustBuild), .. }) && app.addins.settings.developer_addins;
                 let text = tr!("addins.could_not_start", name = &starting.name, error = f.message());
-                set_notes(app, &id, Some(text.clone()), true);
+                set_notes(app, &id, Some(text.clone()), !changed);
+                set_trust_offer(app, &id, changed);
                 app.set_status(text, f.class() == Class::Defect);
             }
+        }
+    }
+}
+
+fn set_trust_offer(app: &SolveApp, id: &str, offer: bool) {
+    let Some(active) = app.addins.active.as_ref().filter(|a| a.addin == id) else { return };
+    if let Ok(mut b) = app.addins.bridge.0.try_borrow_mut() {
+        for p in &active.decl.panels {
+            b.views.entry(p.module.clone()).or_default().trust = offer;
+        }
+    }
+}
+
+/// "Trust this build": the user allows the developer add-in as it is now. Only with the switch
+/// on, and only on this click; the pin is saved and the add-in started.
+fn trust_this_build(app: &mut SolveApp, id: &str) {
+    let Some(d) = installed(app).into_iter().find(|d| id_of(d) == Some(id)) else { return };
+    let Status::Available(spec) = &d.status else { return };
+    let Some(ts) = spec.trust.clone() else { return };
+    let exe = spec.executable.clone();
+    let policy = trust_of(&app.addins);
+    match craft_addin_host::trust::trust_build(&policy, &ts, &exe) {
+        Ok(_) => {
+            if let Ok(pins) = app.addins.pins.lock()
+                && let Some(path) = pins_path(app.addins.settings_path.as_deref())
+                && let Err(e) = pins.save(&path)
+            {
+                log::warn!("add-ins: pins not saved to {}: {e}", path.display());
+            }
+            set_trust_offer(app, id, false);
+            launch(app, id);
+        }
+        Err(f) => {
+            app.set_status(f.message().to_owned(), false);
+            set_notes(app, id, Some(f.message().to_owned()), true);
         }
     }
 }
@@ -624,7 +669,7 @@ fn adopt(app: &mut SolveApp, id: &str, starting: Starting, started: Started) {
             }
         }
     }
-    let mut sup = Supervisor::new(starting.spec, host_info(trust_of(&app.addins)));
+    let mut sup = Supervisor::new(starting.spec, host_info(trust_of(&app.addins), data_dir_of(&app.addins)));
     sup.timeout = START_TIMEOUT;
     sup.adopt(started.process);
     let epoch = sup.generation;
@@ -1377,6 +1422,10 @@ fn feed_panels(app: &mut SolveApp) {
             }
         }
     }
+    let trust = app.addins.bridge.0.try_borrow_mut().map(|mut b| std::mem::take(&mut b.trust)).unwrap_or(false);
+    if trust && app.addins.settings.developer_addins {
+        trust_this_build(app, &addin);
+    }
     let restart = app.addins.bridge.0.try_borrow_mut().map(|mut b| std::mem::take(&mut b.restart)).unwrap_or(false);
     if restart {
         stop(app, &addin);
@@ -1871,7 +1920,7 @@ mod tests {
     /// The host negotiates `overlay@0` as a capability it serves, beside design and values.
     #[test]
     fn the_host_offers_overlay() {
-        let info = host_info(TrustPolicy::off());
+        let info = host_info(TrustPolicy::off(), None);
         assert!(info.offers.iter().any(|o| o.name == overlay_wire::OVERLAY && o.major == overlay_wire::MAJOR));
     }
 

@@ -17,6 +17,8 @@ pub(crate) struct View {
     pub note: Option<String>,
     /// The note offers Restart (the add-in stopped or could not start).
     pub restart: bool,
+    /// The note offers "Trust this build" (a developer add-in changed since it was allowed).
+    pub trust: bool,
 }
 
 #[derive(Default)]
@@ -27,6 +29,7 @@ pub(crate) struct Inner {
     /// The first time a panel drew after the workspace was chosen.
     pub first_draw: Option<Instant>,
     pub restart: bool,
+    pub trust: bool,
 }
 
 #[derive(Clone, Default)]
@@ -50,11 +53,15 @@ impl Bridge {
         let sink = inner.sink.clone();
         let view = inner.views.entry(module.to_owned()).or_default();
         let mut restart = false;
+        let mut trust = false;
         if let Some(note) = &view.note {
             ui.add_space(4.0);
             ui.label(note);
             if view.restart {
                 restart = crate::ui_kit::button(ui, tr!("addins.restart"), crate::ui_kit::Button::Normal).clicked();
+            }
+            if view.trust {
+                trust = crate::ui_kit::button(ui, tr!("addins.trust_build"), crate::ui_kit::Button::Normal).clicked();
             }
             ui.add_space(4.0);
         }
@@ -68,6 +75,9 @@ impl Bridge {
         };
         if restart {
             inner.restart = true;
+        }
+        if trust {
+            inner.trust = true;
         }
         shown
     }
