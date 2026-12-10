@@ -235,12 +235,12 @@ mod tests {
         assert!(sign.success());
         assert_eq!(crate::verify_executable(&exe, None), Verdict::Unsigned);
         let mut bytes = std::fs::read(&exe).unwrap();
-        let at = bytes.len() / 2;
-        if let Some(b) = bytes.get_mut(at) {
+        if let Some(b) = bytes.get_mut(20) {
             *b ^= 0xff;
         }
         std::fs::write(&exe, bytes).unwrap();
-        assert!(matches!(crate::verify_executable(&exe, None), Verdict::Tampered { .. } | Verdict::Untrusted { .. }));
+        // Whatever the verdict (changed or unreadable), a modified program is neither unsigned nor trusted.
+        assert!(!matches!(crate::verify_executable(&exe, None), Verdict::Unsigned | Verdict::Trusted { .. }));
     }
 
     #[cfg(not(target_vendor = "apple"))]

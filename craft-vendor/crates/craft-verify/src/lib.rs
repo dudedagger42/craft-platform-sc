@@ -206,7 +206,8 @@ fn canonical(files: &[FileEntry]) -> Result<Vec<u8>, String> {
 
 fn check_relative(path: &str) -> Result<(), String> {
     let p = Path::new(path);
-    if path.is_empty() || path.contains('\0') || !p.components().all(|c| matches!(c, Component::Normal(_))) {
+    // A files list is read on every OS: Windows drive letters and backslashes are refused on all of them.
+    if path.is_empty() || path.contains(['\0', '\\', ':']) || !p.components().all(|c| matches!(c, Component::Normal(_))) {
         return Err(format!("{path:?} is not a relative path inside the add-in folder"));
     }
     Ok(())
