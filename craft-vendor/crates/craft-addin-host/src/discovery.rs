@@ -327,7 +327,8 @@ mod tests {
     #[test]
     fn inside_refuses_windows_and_absolute_and_climbing_paths_on_every_os() {
         let dir = Path::new("addin");
-        for bad in ["", "../evil.exe", "a/../../b", "/etc/x", "C:/Windows/notepad.exe", "C:x", "\\\\host\\share\\x", "bin\\..\\..\\x", "bin/a:stream"] {
+        for bad in ["", "../evil.exe", "a/../../b", "/etc/x", "C:/Windows/notepad.exe", "C:x", "\\\\host\\share\\x", "bin\\..\\..\\x", "bin/a:stream"]
+        {
             assert!(inside(dir, bad).is_none(), "{bad:?} must be refused");
         }
         assert_eq!(inside(dir, "bin/demo.exe"), Some(dir.join("bin/demo.exe")));

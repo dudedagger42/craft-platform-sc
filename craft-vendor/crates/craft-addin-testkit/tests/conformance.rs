@@ -452,7 +452,9 @@ fn describe_pid(pid: u32) -> String {
         return String::new();
     }
     let out = std::process::Command::new("ps").args(["-o", "pid,ppid,stat,command", "-p", &pid.to_string()]).output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    let ps = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let lsof = std::process::Command::new("lsof").args(["-p", &pid.to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    format!("{ps}\n{lsof}")
 }
 
 #[test]
