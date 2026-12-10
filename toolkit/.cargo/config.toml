@@ -1,0 +1,3 @@
+# The toolkit builds into toolkit/target when you work from this folder, in every layout it is shipped in.
+[build]
+target-dir = "target"

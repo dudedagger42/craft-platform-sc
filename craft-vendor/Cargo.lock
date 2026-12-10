@@ -77,6 +77,7 @@ dependencies = [
  "craft-addin",
  "craft-addin-host",
  "craft-channel",
+ "craft-host-sim",
  "craft-stdout",
  "craft-transport",
  "getrandom 0.3.4",
@@ -93,6 +94,26 @@ dependencies = [
  "sha2",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "craft-host-sim"
+version = "0.1.0"
+dependencies = [
+ "craft-addin-host",
+ "craft-channel",
+ "craft-schema",
+ "craft-transport",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-schema"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -564,6 +585,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "craft-addin-host",
+ "craft-schema",
  "craft-verify",
  "serde_json",
 ]

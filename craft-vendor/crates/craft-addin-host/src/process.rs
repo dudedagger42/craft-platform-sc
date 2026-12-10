@@ -42,6 +42,25 @@ pub struct HostInfo {
 }
 
 impl HostInfo {
+    /// A host that offers `offers`, on this platform, with default limits and watchdog and no data
+    /// folder; set the public fields to change that. The trust policy is explicit: a host passes
+    /// [`TrustPolicy::enforcing`]; only a tool that starts its own programs passes
+    /// [`TrustPolicy::off`]. Tools that play a host (the simulator, the conformance suite) use this
+    /// rather than a struct literal, which has test-only fields.
+    pub fn new(product: Product, offers: Vec<CapabilityVersion>, trust: TrustPolicy) -> Self {
+        Self {
+            product,
+            platform: Self::platform_here(),
+            offers,
+            limits: Limits::default(),
+            watchdog: Watchdog::default(),
+            trust,
+            data_dir: None,
+            #[cfg(any(test, feature = "testkit"))]
+            observe_endpoint: None,
+        }
+    }
+
     pub fn platform_here() -> Platform {
         Platform { os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() }
     }

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "craft:capability/workspace/0",
+  "title": "workspace@0 (draft)",
+  "description": "An add-in's full workspaces beside the host's own: ribbon tabs of add-in commands and ui modules docked left, right or below. The manifest may repeat the list so the host draws it before the add-in runs. Draft: major 0 is not frozen.",
+  "x-craft": { "capability": "workspace", "major": 0, "minor": 1 },
+  "oneOf": [{ "$ref": "#/$defs/ListRequest" }, { "$ref": "#/$defs/ListResponse" }, { "$ref": "#/$defs/SwitchNotify" }],
+  "$defs": {
+    "RequestId": { "type": "integer", "minimum": 0 },
+    "ListRequest": {
+      "type": "object",
+      "required": ["kind", "id", "method"],
+      "properties": { "kind": { "const": "request" }, "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "workspace.list" }, "params": { "type": "object" } }
+    },
+    "ListResponse": {
+      "type": "object",
+      "required": ["kind", "id", "result"],
+      "properties": {
+        "kind": { "const": "response" }, "id": { "$ref": "#/$defs/RequestId" },
+        "result": { "type": "object", "required": ["workspaces"], "properties": { "workspaces": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/Workspace" } } } }
+      }
+    },
+    "SwitchNotify": {
+      "type": "object",
+      "required": ["kind", "method", "params"],
+      "properties": {
+        "kind": { "const": "notify" },
+        "method": { "enum": ["workspace.enter", "workspace.leave"] },
+        "params": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 32 } } }
+      }
+    },
+    "Workspace": {
+      "type": "object",
+      "required": ["id", "name", "ribbon", "panels"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1 },
+        "icon": { "type": "string" },
+        "ribbon": { "type": "array", "maxItems": 12, "items": { "$ref": "#/$defs/RibbonTab" } },
+        "panels": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/Panel" } }
+      }
+    },
+    "RibbonTab": {
+      "type": "object",
+      "required": ["name", "groups"],
+      "properties": { "name": { "type": "string", "minLength": 1 }, "groups": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/RibbonGroup" } } }
+    },
+    "RibbonGroup": {
+      "type": "object",
+      "required": ["name", "commands"],
+      "properties": {
+        "name": { "type": "string" },
+        "commands": {
+          "type": "array", "maxItems": 24,
+          "items": { "type": "object", "required": ["command", "title"], "properties": { "command": { "type": "string", "minLength": 1 }, "title": { "type": "string", "minLength": 1 }, "icon": { "type": "string" } } }
+        }
+      }
+    },
+    "Panel": {
+      "type": "object",
+      "required": ["module", "zone"],
+      "properties": { "module": { "type": "string", "minLength": 1 }, "zone": { "enum": ["left", "right", "bottom"] } }
+    }
+  }
+}

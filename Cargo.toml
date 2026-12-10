@@ -5,7 +5,7 @@ members = ["crates/*", "crates/kernel/services", "apps/*", "xtask"]
 # neither is linted as ours. craft-vendor/ (the Craft platform crates, see its VENDORED.md) and
 # addins/ (FieldCraft) are their own workspaces: built through path dependencies or by hand.
 # See CONTRIBUTING.md, "How the code is laid out".
-exclude = ["solidcore", "vendor", "craft-vendor", "addins"]
+exclude = ["solidcore", "vendor", "craft-vendor", "toolkit", "addins"]
 
 [workspace.package]
 version = "0.60.0"

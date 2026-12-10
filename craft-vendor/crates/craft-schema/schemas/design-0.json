@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "craft:capability/design/0",
+  "title": "design@0 (draft)",
+  "description": "The host's closed bodies (display meshes, mm), its face selection and picked points, sent to the add-in whenever they change. Draft: major 0 is not frozen. Meshes are JSON arrays here; buffer frames are the planned carrier.",
+  "x-craft": { "capability": "design", "major": 0, "minor": 2 },
+  "oneOf": [{ "$ref": "#/$defs/BodiesNotify" }, { "$ref": "#/$defs/SelectionNotify" }],
+  "$defs": {
+    "BodiesNotify": {
+      "type": "object",
+      "required": ["kind", "method", "params"],
+      "properties": {
+        "kind": { "const": "notify" },
+        "method": { "const": "design.bodies" },
+        "params": {
+          "type": "object",
+          "required": ["bodies"],
+          "properties": { "path": { "type": "string" }, "bodies": { "type": "array", "items": { "$ref": "#/$defs/Body" } } }
+        }
+      }
+    },
+    "Body": {
+      "type": "object",
+      "required": ["name", "revision", "positions", "normals", "triangles", "tri_face", "faces"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "revision": { "type": "integer", "minimum": 0, "description": "Names this mesh; values.show refers to it." },
+        "positions": { "type": "array", "items": { "type": "number" } },
+        "normals": { "type": "array", "items": { "type": "number" } },
+        "triangles": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "tri_face": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "faces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name"],
+            "properties": { "name": { "type": "string" }, "plane_normal": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 } }
+          }
+        }
+      }
+    },
+    "PointPick": {
+      "type": "object",
+      "required": ["body", "position", "normal"],
+      "properties": {
+        "body": { "type": "string" },
+        "face": { "type": "integer", "minimum": 0, "description": "The face the point is on, when known." },
+        "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "x, y, z in millimetres." },
+        "normal": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "The outward unit normal of the surface there." }
+      }
+    },
+    "SelectionNotify": {
+      "type": "object",
+      "required": ["kind", "method", "params"],
+      "properties": {
+        "kind": { "const": "notify" },
+        "method": { "const": "design.selection" },
+        "params": {
+          "type": "object",
+          "required": ["faces"],
+          "properties": {
+            "faces": {
+              "type": "array",
+              "items": { "type": "object", "required": ["body", "face"], "properties": { "body": { "type": "string" }, "face": { "type": "integer", "minimum": 0 } } }
+            },
+            "points": {
+              "type": "array",
+              "description": "Points picked on a body's surface (a seed for streamlines), in picking order. Absent when none.",
+              "items": { "$ref": "#/$defs/PointPick" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

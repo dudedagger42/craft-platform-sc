@@ -1,0 +1,28 @@
+{
+  "id": "hello",
+  "name": "Hello",
+  "version": "0.1.0",
+  "description": "Craft add-in example: a workspace with a ribbon command and a panel (DRAFT protocol, major 0).",
+  "platforms": [
+    {"os": "windows", "arch": "x86_64", "executable": "bin/hello-workspace.exe"},
+    {"os": "linux", "arch": "x86_64", "executable": "bin/hello-workspace"},
+    {"os": "macos", "arch": "aarch64", "executable": "bin/hello-workspace"},
+    {"os": "macos", "arch": "x86_64", "executable": "bin/hello-workspace"}
+  ],
+  "transports": ["local-1", "stdio-1"],
+  "requires": [
+    {"name": "core", "major": 1, "minor": 1},
+    {"name": "ui", "major": 0, "minor": 1},
+    {"name": "addin-commands", "major": 0, "minor": 1},
+    {"name": "workspace", "major": 0, "minor": 1}
+  ],
+  "workspaces": [
+    {
+      "id": "hello",
+      "name": "Hello",
+      "icon": "",
+      "ribbon": [{"name": "Hello", "groups": [{"name": "Greet", "commands": [{"command": "greet", "title": "Greet", "icon": ""}]}]}],
+      "panels": [{"module": "hello.panel", "zone": "left"}]
+    }
+  ]
+}

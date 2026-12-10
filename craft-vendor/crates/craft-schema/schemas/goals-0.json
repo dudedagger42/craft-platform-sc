@@ -1,0 +1,642 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "craft:capability/goals/0",
+  "title": "goals@0 (draft)",
+  "description": "Goal seeking and parameter sweeps. The host owns the design and the loop: it rebuilds the design per parameter value and sends the trial bodies inside goals.evaluate; the add-in validates the study (goals.plan) and solves exactly the bodies it is given. The host decides satisfied or not from relation and values. Lengths are millimetres. A goal values map is an object keyed by goal id (the schema subset has no map type; goals.rs checks it). Draft: major 0 is not frozen.",
+  "x-craft": {
+    "capability": "goals",
+    "major": 0,
+    "minor": 0
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ParametersNotify"
+    },
+    {
+      "$ref": "#/$defs/PlanRequest"
+    },
+    {
+      "$ref": "#/$defs/EvaluateRequest"
+    },
+    {
+      "$ref": "#/$defs/PointNotify"
+    },
+    {
+      "$ref": "#/$defs/EndNotify"
+    }
+  ],
+  "$defs": {
+    "RequestId": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "ParametersNotify": {
+      "type": "object",
+      "required": [
+        "kind",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "kind": {
+          "const": "notify"
+        },
+        "method": {
+          "const": "goals.parameters"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "parameters"
+          ],
+          "properties": {
+            "parameters": {
+              "type": "array",
+              "maxItems": 500,
+              "items": {
+                "$ref": "#/$defs/Parameter"
+              }
+            }
+          }
+        }
+      }
+    },
+    "Parameter": {
+      "type": "object",
+      "required": [
+        "name",
+        "expression",
+        "value",
+        "unit",
+        "source"
+      ],
+      "description": "One parameter of the design, from parameters.list; driven and read-only ones are not sent, user and favourite parameters come first.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expression": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "user",
+            "feature",
+            "sketch"
+          ]
+        }
+      }
+    },
+    "PlanRequest": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "kind": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "const": "goals.plan"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "run"
+          ],
+          "properties": {
+            "run": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "Plan": {
+      "type": "object",
+      "description": "The result of goals.plan: the validated study.",
+      "required": [
+        "run",
+        "analysis",
+        "parameter",
+        "unit",
+        "mode",
+        "goals"
+      ],
+      "properties": {
+        "run": {
+          "type": "string",
+          "minLength": 1
+        },
+        "analysis": {
+          "enum": [
+            "stress",
+            "flow"
+          ]
+        },
+        "parameter": {
+          "type": "string",
+          "minLength": 1
+        },
+        "unit": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode"
+        },
+        "cell_mm": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Flow: the grid spacing fixed for the whole run; absent for stress."
+        },
+        "goals": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/Goal"
+          }
+        }
+      }
+    },
+    "Mode": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SweepMode"
+        },
+        {
+          "$ref": "#/$defs/ValuesMode"
+        },
+        {
+          "$ref": "#/$defs/SeekMode"
+        }
+      ],
+      "description": "Exactly one of sweep, values or seek."
+    },
+    "SweepMode": {
+      "type": "object",
+      "required": [
+        "sweep"
+      ],
+      "properties": {
+        "sweep": {
+          "type": "object",
+          "required": [
+            "from",
+            "to",
+            "steps"
+          ],
+          "properties": {
+            "from": {
+              "type": "number"
+            },
+            "to": {
+              "type": "number"
+            },
+            "steps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 25,
+              "description": "Points, ends included."
+            }
+          }
+        }
+      }
+    },
+    "ValuesMode": {
+      "type": "object",
+      "required": [
+        "values"
+      ],
+      "properties": {
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 25,
+          "items": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "SeekMode": {
+      "type": "object",
+      "required": [
+        "seek"
+      ],
+      "properties": {
+        "seek": {
+          "type": "object",
+          "required": [
+            "goal",
+            "lo",
+            "hi"
+          ],
+          "properties": {
+            "goal": {
+              "type": "string",
+              "minLength": 1
+            },
+            "lo": {
+              "type": "number"
+            },
+            "hi": {
+              "type": "number"
+            },
+            "prefer": {
+              "enum": [
+                "min",
+                "max"
+              ],
+              "description": "Which end wins when the goal is met over the whole range; default min."
+            },
+            "max_evals": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 30,
+              "description": "Including both ends; default 12."
+            },
+            "tolerance_pct": {
+              "type": "number",
+              "minimum": 0
+            },
+            "abs_tolerance": {
+              "type": "number",
+              "minimum": 0
+            },
+            "parameter_tol": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "Goal": {
+      "type": "object",
+      "required": [
+        "id",
+        "output",
+        "relation",
+        "target",
+        "unit"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "output": {
+          "enum": [
+            "max_von_mises",
+            "max_displacement",
+            "mass",
+            "max_velocity",
+            "drag",
+            "pressure_drop",
+            "mass_flow"
+          ]
+        },
+        "relation": {
+          "enum": [
+            "<",
+            ">",
+            "="
+          ]
+        },
+        "target": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "tolerance_pct": {
+          "type": "number",
+          "minimum": 0,
+          "description": "For =; defaults 2 stress, 3 flow."
+        },
+        "abs_tolerance": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Absolute floor so a target of 0 works."
+        }
+      }
+    },
+    "Body": {
+      "type": "object",
+      "required": [
+        "name",
+        "revision",
+        "positions",
+        "normals",
+        "triangles",
+        "tri_face",
+        "faces"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Names this mesh; values.show refers to it."
+        },
+        "positions": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "normals": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "triangles": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "tri_face": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "faces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "plane_normal": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            }
+          }
+        }
+      }
+    },
+    "EvaluateRequest": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "kind": {
+          "const": "request"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "method": {
+          "const": "goals.evaluate"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "run",
+            "index",
+            "value",
+            "expression",
+            "bodies"
+          ],
+          "properties": {
+            "run": {
+              "type": "string",
+              "minLength": 1
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "value": {
+              "type": "number"
+            },
+            "expression": {
+              "type": "string"
+            },
+            "bodies": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/Body"
+              },
+              "description": "The trial bodies: the add-in solves exactly these and never touches its own design state."
+            },
+            "show": {
+              "type": "boolean",
+              "description": "Also send values.show / overlay for this point."
+            }
+          }
+        }
+      }
+    },
+    "EvaluateResult": {
+      "type": "object",
+      "description": "The result of goals.evaluate.",
+      "required": [
+        "ok",
+        "values",
+        "seconds"
+      ],
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "values": {
+          "type": "object",
+          "description": "Goal id to number."
+        },
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "failure": {
+          "type": "object",
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "PointNotify": {
+      "type": "object",
+      "required": [
+        "kind",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "kind": {
+          "const": "notify"
+        },
+        "method": {
+          "const": "goals.point"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "run",
+            "index",
+            "value",
+            "values",
+            "status"
+          ],
+          "properties": {
+            "run": {
+              "type": "string",
+              "minLength": 1
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "value": {
+              "type": "number"
+            },
+            "values": {
+              "type": "object",
+              "description": "Goal id to number."
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "failed"
+              ]
+            },
+            "step": {
+              "enum": [
+                "sweep",
+                "end",
+                "secant",
+                "bisection"
+              ],
+              "description": "How the value was chosen."
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "EndNotify": {
+      "type": "object",
+      "required": [
+        "kind",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "kind": {
+          "const": "notify"
+        },
+        "method": {
+          "const": "goals.end"
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "run",
+            "status",
+            "reason"
+          ],
+          "properties": {
+            "run": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "enum": [
+                "done",
+                "stopped",
+                "failed",
+                "interrupted"
+              ]
+            },
+            "reason": {
+              "enum": [
+                "tolerance",
+                "bracket",
+                "max_evals",
+                "stopped",
+                "failed"
+              ]
+            },
+            "best": {
+              "type": "object",
+              "required": [
+                "index",
+                "value"
+              ],
+              "properties": {
+                "index": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "value": {
+                  "type": "number"
+                },
+                "values": {
+                  "type": "object"
+                }
+              }
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "craft:capability/overlay/0",
+  "title": "overlay@0 (draft)",
+  "description": "Result geometry the host draws in the viewport over a body: polylines (streamlines, toolpaths later) with per-point fields, and glyph sets (arrows). Coloured on the host's analysis ramp by one named field between that field's low and high; the legend is the set's own or the shared one. Bound to a body revision (design.bodies): geometry for an older revision is not shown. Lengths are millimetres, points and directions are x, y, z triples in flat arrays. Draft: major 0 is not frozen. Caps (receivers refuse more): 2000 polylines, 2000000 points in all, 100000 glyphs per set, 16 sets, 8 fields.",
+  "x-craft": { "capability": "overlay", "major": 0, "minor": 0 },
+  "oneOf": [{ "$ref": "#/$defs/ShowNotify" }, { "$ref": "#/$defs/ClearNotify" }],
+  "$defs": {
+    "ShowNotify": {
+      "type": "object",
+      "required": ["kind", "method", "params"],
+      "properties": {
+        "kind": { "const": "notify" },
+        "method": { "const": "overlay.show" },
+        "params": { "$ref": "#/$defs/Set" }
+      }
+    },
+    "ClearNotify": {
+      "type": "object",
+      "required": ["kind", "method"],
+      "properties": {
+        "kind": { "const": "notify" },
+        "method": { "const": "overlay.clear" },
+        "params": {
+          "type": "object",
+          "properties": { "id": { "type": "string", "description": "The set to remove; absent removes every set of this add-in." } }
+        }
+      }
+    },
+    "Set": {
+      "type": "object",
+      "required": ["id", "body", "revision", "title", "fields", "color_by", "legend"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "Showing a set with an id already shown replaces it." },
+        "body": { "type": "string" },
+        "revision": { "type": "integer", "minimum": 0, "description": "The design.bodies revision the geometry was computed for." },
+        "title": { "type": "string", "description": "What the set is, for the legend: Streamlines." },
+        "fields": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/FieldInfo" } },
+        "color_by": { "type": "string", "description": "The name of the field that colours the set; it must be one of fields." },
+        "legend": { "enum": ["own", "shared"], "description": "own: a legend for this set; shared: the one legend of every set that asks for it (same field name and unit)." },
+        "lines": { "type": "array", "maxItems": 2000, "items": { "$ref": "#/$defs/Polyline" } },
+        "glyphs": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/GlyphSet" } }
+      }
+    },
+    "FieldInfo": {
+      "type": "object",
+      "required": ["name", "title", "unit", "low", "high"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "speed, pressure; what color_by and PointField.name refer to." },
+        "title": { "type": "string" },
+        "unit": { "type": "string" },
+        "low": { "type": "number", "description": "The value at the cold end of the ramp." },
+        "high": { "type": "number", "description": "The value at the hot end; at least low." }
+      }
+    },
+    "PointField": {
+      "type": "object",
+      "required": ["name", "values"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "values": { "type": "array", "items": { "type": ["number", "null"] }, "description": "One per point; null where there is none." }
+      }
+    },
+    "Polyline": {
+      "type": "object",
+      "required": ["points"],
+      "properties": {
+        "points": { "type": "array", "minItems": 6, "items": { "type": "number" }, "description": "x, y, z per point, at least two points." },
+        "fields": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/PointField" } }
+      }
+    },
+    "GlyphSet": {
+      "type": "object",
+      "required": ["shape", "positions", "directions"],
+      "properties": {
+        "shape": { "enum": ["arrow", "cone"] },
+        "positions": { "type": "array", "items": { "type": "number" }, "description": "x, y, z per glyph." },
+        "directions": { "type": "array", "items": { "type": "number" }, "description": "x, y, z per glyph, the vector drawn; its length is the magnitude." },
+        "scale": { "type": "number", "minimum": 0, "description": "Millimetres per unit of direction length; absent means the host chooses one for the whole set." },
+        "fields": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/PointField" } }
+      }
+    }
+  }
+}

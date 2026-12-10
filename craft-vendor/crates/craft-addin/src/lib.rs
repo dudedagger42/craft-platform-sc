@@ -1,9 +1,55 @@
-//! SDK for Craft add-ins: implement [`Addin`], call [`run_stdio`] from `main`.
+//! SDK for Craft add-ins. **DRAFT: the Craft add-in protocol is at major 0 and may change in any
+//! way until a design is agreed.** Nothing here is a stable interface yet.
 //!
-//! The SDK answers `core.*` itself (hello, ready, ping, shutdown, cancel), turns bad parameters
-//! into Refusals and a panic in add-in code into a Defect, and never writes anything but frames
-//! to stdout. Diagnostics go to stderr or [`Context::log`].
+//! An add-in is a separate program the host (SolidCraft) starts and talks to over a private
+//! channel. The SDK speaks that channel for you: it answers `core.*` itself (hello, ready, ping,
+//! shutdown, cancel), turns bad parameters into Refusals and a panic in your code into a Defect,
+//! and never writes anything but frames to stdout (a stray `println!` becomes a log line).
+//!
+//! # A whole add-in
+//!
+//! ```no_run
+//! use craft_addin::{App, Command, Failure, refuse};
+//! use serde::{Deserialize, Serialize};
+//!
+//! #[derive(Deserialize)]
+//! struct Greet { name: String }
+//! #[derive(Serialize)]
+//! struct Greeting { text: String }
+//!
+//! fn main() -> std::io::Result<()> {
+//!     App::new("hello", "Hello", "0.1.0", || 0u32)
+//!         .command(Command::new("greet", "Greet", "Says hello."), |count: &mut u32, cx, p: Greet| -> Result<Greeting, Failure> {
+//!             if p.name.trim().is_empty() {
+//!                 return Err(refuse("hello.no_name", "Say who to greet.", "name")); // a Refusal: the user can fix it
+//!             }
+//!             *count += 1;
+//!             cx.log(craft_addin::craft_channel::message::core::Level::Info, "greeted someone");
+//!             Ok(Greeting { text: format!("Hello, {}! ({} so far)", p.name, count) })
+//!         })
+//!         .serve() // local-1 when the host started us that way, stdio-1 otherwise
+//! }
+//! ```
+//!
+//! # The pieces
+//!
+//! - [`App`] builds an add-in from closures: [`App::command`] (typed `addin-commands`),
+//!   [`App::request`] (typed requests of your own capability), [`App::panel`] and
+//!   [`App::on_intent`] (`ui`), [`App::workspace`], [`App::on_notify`] (`design.bodies`...).
+//! - Implement [`Addin`] yourself when you want full control; [`App`] is only a convenience on it.
+//! - [`Context`] is handed to every handler: [`Context::progress`], [`Context::cancelled`],
+//!   [`Context::log`], [`Context::snapshot`], [`Context::notify`] (`values.show`),
+//!   [`Context::show_overlay`].
+//! - Errors are [`Failure`]s with a class: [`refuse`] (a Refusal asking for different input),
+//!   [`stopped`] (the user cancelled), and [`craft_channel::message::core::Code`] for the
+//!   protocol's own codes. A panic is a Defect, the only class shown as an error. See
+//!   `toolkit/PROTOCOL.md`.
+//! - [`serve`] is the entry point (`App::serve` calls it): call it first thing in `main`. [`App::new`] takes a
+//!   closure that builds your state *after* the handshake, so start-up work has a place that is not before `serve()`.
+//!
+//! Test with `craft-host-sim` (starts your add-in like SolidCraft does) and `craft-conform`.
 
+pub mod app;
 pub mod node;
 
 use std::collections::HashSet;
@@ -13,11 +59,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+pub use app::{App, Command};
 pub use craft_channel;
 use craft_channel::commands::{self, CommandSpec};
 use craft_channel::frame::{Event, Limits};
+pub use craft_channel::message::Failure;
 use craft_channel::message::core::{self, AddinHello, CapabilityVersion, HostHello, Level, Product, Ready, Requirement};
-use craft_channel::message::{Code, Envelope, Failure, Remedy};
+use craft_channel::message::{Code, Envelope, Remedy};
 use craft_channel::outbox::Outbox;
 use craft_channel::stream::{FrameReader, ReadError, write_next};
 use craft_channel::ui::{self, Applied, ModuleDecl, Snapshot};

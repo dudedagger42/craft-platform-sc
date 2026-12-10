@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "craft:capability/addin-commands/0",
+  "title": "addin-commands@0 (draft)",
+  "description": "The add-in's own commands, listed by the host as <addin>.<name>. Draft: major 0 is not frozen.",
+  "x-craft": { "capability": "addin-commands", "major": 0, "minor": 1 },
+  "oneOf": [{ "$ref": "#/$defs/ListRequest" }, { "$ref": "#/$defs/RunRequest" }],
+  "$defs": {
+    "RequestId": { "type": "integer", "minimum": 0 },
+    "ListRequest": {
+      "type": "object",
+      "required": ["kind", "id", "method"],
+      "properties": { "kind": { "const": "request" }, "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "addin-commands.list" }, "params": { "type": "object" } }
+    },
+    "RunRequest": {
+      "type": "object",
+      "required": ["kind", "id", "method", "params"],
+      "properties": {
+        "kind": { "const": "request" }, "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "addin-commands.run" },
+        "params": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1 }, "params": {} } }
+      }
+    },
+    "List": {
+      "type": "object",
+      "required": ["commands"],
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "title"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "title": { "type": "string" },
+              "description": { "type": "string" },
+              "params": { "description": "JSON Schema of the parameters." },
+              "cancellable": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

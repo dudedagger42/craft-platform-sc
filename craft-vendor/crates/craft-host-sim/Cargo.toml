@@ -1,0 +1,28 @@
+[package]
+name = "craft-host-sim"
+description = "Mock Craft host (craft-host-sim) and conformance suite (craft-conform) for add-in authors. DRAFT: protocol major 0."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+default-run = "craft-host-sim"
+
+[dependencies]
+craft-channel.workspace = true
+craft-addin-host.workspace = true
+craft-schema.workspace = true
+craft-transport.workspace = true
+getrandom = "0.3"
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "craft-host-sim"
+path = "src/main.rs"
+
+[[bin]]
+name = "craft-conform"
+path = "src/bin/craft-conform.rs"

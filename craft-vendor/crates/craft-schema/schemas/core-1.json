@@ -1,0 +1,345 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "craft:capability/core/1",
+  "title": "core@1",
+  "description": "Hello and negotiation, lifecycle, log, progress, cancel and the failure model. Every add-in requires it. The root is any core message; other capabilities define their own requests and reuse these envelopes and Failure.",
+  "x-craft": { "capability": "core", "major": 1, "minor": 1 },
+  "oneOf": [
+    { "$ref": "#/$defs/HelloRequest" },
+    { "$ref": "#/$defs/ReadyRequest" },
+    { "$ref": "#/$defs/PingRequest" },
+    { "$ref": "#/$defs/ShutdownRequest" },
+    { "$ref": "#/$defs/CancelNotify" },
+    { "$ref": "#/$defs/ProgressNotify" },
+    { "$ref": "#/$defs/LogNotify" },
+    { "$ref": "#/$defs/OkResponse" },
+    { "$ref": "#/$defs/ErrorResponse" }
+  ],
+  "$defs": {
+    "RequestId": { "type": "integer", "minimum": 0, "description": "Chosen by the sender, unique among its open requests." },
+
+    "HelloRequest": {
+      "description": "Host -> add-in, the first message. The add-in answers with AddinHello.",
+      "type": "object",
+      "required": ["kind", "id", "method", "params"],
+      "properties": {
+        "kind": { "const": "request" },
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "core.hello" },
+        "params": { "$ref": "#/$defs/HostHello" }
+      }
+    },
+    "ReadyRequest": {
+      "description": "Host -> add-in after negotiation: the agreed capability versions. Nothing but core.* is sent before it.",
+      "type": "object",
+      "required": ["kind", "id", "method", "params"],
+      "properties": {
+        "kind": { "const": "request" },
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "core.ready" },
+        "params": { "$ref": "#/$defs/Ready" }
+      }
+    },
+    "PingRequest": {
+      "description": "Either way; answered with an empty result. Liveness.",
+      "type": "object",
+      "required": ["kind", "id", "method"],
+      "properties": {
+        "kind": { "const": "request" },
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "core.ping" },
+        "params": { "type": "object" }
+      }
+    },
+    "ShutdownRequest": {
+      "description": "Host -> add-in, urgent. The add-in answers, then exits; open requests end with core.cancelled.",
+      "type": "object",
+      "required": ["kind", "id", "method"],
+      "properties": {
+        "kind": { "const": "request" },
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "core.shutdown" },
+        "params": { "$ref": "#/$defs/Shutdown" }
+      }
+    },
+    "CancelNotify": {
+      "description": "Host -> add-in, urgent. The named request ends with a Stopped failure core.cancelled; nothing it did is kept.",
+      "type": "object",
+      "required": ["kind", "method", "params"],
+      "properties": {
+        "kind": { "const": "notify" },
+        "method": { "const": "core.cancel" },
+        "params": { "$ref": "#/$defs/Cancel" }
+      }
+    },
+    "ProgressNotify": {
+      "description": "Add-in -> host while a request runs.",
+      "type": "object",
+      "required": ["kind", "method", "params"],
+      "properties": {
+        "kind": { "const": "notify" },
+        "method": { "const": "core.progress" },
+        "params": { "$ref": "#/$defs/Progress" }
+      }
+    },
+    "LogNotify": {
+      "description": "Add-in -> host. Diagnostics for the log, never shown as an error.",
+      "type": "object",
+      "required": ["kind", "method", "params"],
+      "properties": {
+        "kind": { "const": "notify" },
+        "method": { "const": "core.log" },
+        "params": { "$ref": "#/$defs/Log" }
+      }
+    },
+    "OkResponse": {
+      "type": "object",
+      "required": ["kind", "id", "result"],
+      "properties": {
+        "kind": { "const": "response" },
+        "id": { "$ref": "#/$defs/RequestId" },
+        "result": { "type": "object", "description": "The method's result; {} when it has none." }
+      }
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "required": ["kind", "id", "error"],
+      "properties": {
+        "kind": { "const": "response" },
+        "id": { "$ref": "#/$defs/RequestId" },
+        "error": { "$ref": "#/$defs/Failure" }
+      }
+    },
+
+    "Product": {
+      "type": "object",
+      "required": ["id", "name", "version"],
+      "properties": {
+        "id": { "type": "string", "format": "craft-name" },
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "Platform": {
+      "type": "object",
+      "required": ["os", "arch"],
+      "properties": {
+        "os": { "type": "string", "description": "Rust's std::env::consts::OS." },
+        "arch": { "type": "string", "description": "The running architecture, std::env::consts::ARCH." }
+      }
+    },
+    "CapabilityVersion": {
+      "type": "object",
+      "required": ["name", "major", "minor"],
+      "properties": {
+        "name": { "type": "string", "format": "craft-name" },
+        "major": { "type": "integer", "minimum": 0 },
+        "minor": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "Requirement": {
+      "description": "The add-in speaks name@major up to minor and cannot work below min_minor.",
+      "type": "object",
+      "required": ["name", "major", "minor"],
+      "properties": {
+        "name": { "type": "string", "format": "craft-name" },
+        "major": { "type": "integer", "minimum": 0 },
+        "minor": { "type": "integer", "minimum": 0 },
+        "min_minor": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "Limits": {
+      "description": "What the announcing side accepts on its input. Sizes in bytes.",
+      "type": "object",
+      "required": ["max_message", "max_chunk", "max_buffer", "max_outstanding_buffers", "max_outstanding_bytes"],
+      "properties": {
+        "max_message": { "type": "integer", "minimum": 1 },
+        "max_chunk": { "type": "integer", "minimum": 1 },
+        "max_buffer": { "type": "integer", "minimum": 1 },
+        "max_outstanding_buffers": { "type": "integer", "minimum": 1 },
+        "max_outstanding_bytes": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "HostHello": {
+      "type": "object",
+      "required": ["framing", "host", "platform", "offers", "limits"],
+      "properties": {
+        "framing": { "type": "integer", "minimum": 1 },
+        "host": { "$ref": "#/$defs/Product" },
+        "platform": { "$ref": "#/$defs/Platform" },
+        "offers": { "type": "array", "items": { "$ref": "#/$defs/CapabilityVersion" } },
+        "limits": { "$ref": "#/$defs/Limits" },
+        "auth": { "$ref": "#/$defs/HostAuth" }
+      }
+    },
+    "AddinHello": {
+      "description": "The result of core.hello. requires must include core@1.",
+      "type": "object",
+      "required": ["framing", "addin", "requires", "limits"],
+      "properties": {
+        "framing": { "type": "integer", "minimum": 1 },
+        "addin": { "$ref": "#/$defs/Product" },
+        "requires": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Requirement" } },
+        "optional": { "type": "array", "items": { "$ref": "#/$defs/Requirement" } },
+        "limits": { "$ref": "#/$defs/Limits" },
+        "auth": { "$ref": "#/$defs/AddinAuth" }
+      }
+    },
+    "Hex": { "type": "string", "minLength": 2, "maxLength": 128, "description": "Lowercase hex of bytes: a 32-byte nonce or HMAC-SHA256 proof is 64 characters." },
+    "HostAuth": {
+      "description": "core@1.1. On local-1 the host sends it in core.hello and refuses an add-in whose answer has no valid auth. The proof algorithm is craft-channel's auth module: HMAC-SHA256 keyed with the launch token over a role prefix and both nonces.",
+      "type": "object",
+      "required": ["scheme", "nonce"],
+      "properties": {
+        "scheme": { "const": "hmac-sha256-1" },
+        "nonce": { "$ref": "#/$defs/Hex" }
+      }
+    },
+    "AddinAuth": {
+      "description": "core@1.1. proof = HMAC(token, \"craft-auth-1\\0addin\\0\" || host nonce || add-in nonce).",
+      "type": "object",
+      "required": ["scheme", "nonce", "proof"],
+      "properties": {
+        "scheme": { "const": "hmac-sha256-1" },
+        "nonce": { "$ref": "#/$defs/Hex" },
+        "proof": { "$ref": "#/$defs/Hex" }
+      }
+    },
+    "ReadyAuth": {
+      "description": "core@1.1. proof = HMAC(token, \"craft-auth-1\\0host\\0\" || add-in nonce || host nonce). The add-in checks it before serving anything but core.*.",
+      "type": "object",
+      "required": ["proof"],
+      "properties": {
+        "proof": { "$ref": "#/$defs/Hex" }
+      }
+    },
+    "Ready": {
+      "type": "object",
+      "required": ["capabilities"],
+      "properties": {
+        "capabilities": { "type": "array", "items": { "$ref": "#/$defs/CapabilityVersion" } },
+        "absent": {
+          "description": "Optional capabilities the host does not serve; tools needing them show disabled with the reason.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Requirement" }
+        },
+        "auth": { "$ref": "#/$defs/ReadyAuth" }
+      }
+    },
+    "Shutdown": {
+      "type": "object",
+      "properties": { "reason": { "type": "string" } }
+    },
+    "Cancel": {
+      "type": "object",
+      "required": ["request"],
+      "properties": { "request": { "$ref": "#/$defs/RequestId" } }
+    },
+    "Progress": {
+      "type": "object",
+      "required": ["request"],
+      "properties": {
+        "request": { "$ref": "#/$defs/RequestId" },
+        "fraction": { "type": "number", "minimum": 0, "maximum": 1, "description": "Absent while the amount of work is unknown." },
+        "message": { "type": "string" }
+      }
+    },
+    "Log": {
+      "type": "object",
+      "required": ["level", "message"],
+      "properties": {
+        "level": { "enum": ["error", "warn", "info", "debug", "trace"] },
+        "message": { "type": "string" }
+      }
+    },
+
+    "Failure": {
+      "description": "Four classes. Only defect is a bug and shown as an error; the others are expected outcomes with a sentence the user reads. A code's class never changes within a major.",
+      "oneOf": [
+        { "$ref": "#/$defs/Block" },
+        { "$ref": "#/$defs/Refusal" },
+        { "$ref": "#/$defs/Stopped" },
+        { "$ref": "#/$defs/Defect" }
+      ]
+    },
+    "Code": { "type": "string", "format": "craft-id", "description": "Stable, namespaced: core.cancelled, fieldcraft.stress.no_support." },
+    "Sentence": { "type": "string", "minLength": 1, "description": "Shown to the user as is." },
+    "Block": {
+      "description": "Known before anything runs: platform, capability, version. Shown before install where possible.",
+      "type": "object",
+      "required": ["class", "code", "message"],
+      "properties": {
+        "class": { "const": "block" },
+        "code": { "$ref": "#/$defs/Code" },
+        "message": { "$ref": "#/$defs/Sentence" },
+        "remedy": { "$ref": "#/$defs/Remedy" }
+      }
+    },
+    "Refusal": {
+      "description": "The work cannot be done as asked; the remedy says what to do instead.",
+      "type": "object",
+      "required": ["class", "code", "message", "remedy"],
+      "properties": {
+        "class": { "const": "refusal" },
+        "code": { "$ref": "#/$defs/Code" },
+        "message": { "$ref": "#/$defs/Sentence" },
+        "remedy": { "$ref": "#/$defs/Remedy" },
+        "detail": { "type": "string" }
+      }
+    },
+    "Stopped": {
+      "description": "Cancelled by the user or the host; nothing was kept.",
+      "type": "object",
+      "required": ["class", "code", "message"],
+      "properties": {
+        "class": { "const": "stopped" },
+        "code": { "$ref": "#/$defs/Code" },
+        "message": { "$ref": "#/$defs/Sentence" }
+      }
+    },
+    "Defect": {
+      "description": "A bug in either side. Reported with code and detail; the compat lane drives the count to zero.",
+      "type": "object",
+      "required": ["class", "code", "message"],
+      "properties": {
+        "class": { "const": "defect" },
+        "code": { "$ref": "#/$defs/Code" },
+        "message": { "$ref": "#/$defs/Sentence" },
+        "detail": { "type": "string" }
+      }
+    },
+    "Remedy": {
+      "description": "A closed list that grows by variants. A receiver that meets an action it does not know shows the message and offers nothing.",
+      "oneOf": [
+        { "$ref": "#/$defs/RemedyChangeInput" },
+        { "$ref": "#/$defs/RemedyResize" },
+        { "$ref": "#/$defs/RemedyAction" }
+      ]
+    },
+    "RemedyChangeInput": {
+      "type": "object",
+      "required": ["action"],
+      "properties": {
+        "action": { "const": "change_input" },
+        "what": { "type": "string", "description": "Which input: faces, material, a parameter name." }
+      }
+    },
+    "RemedyResize": {
+      "type": "object",
+      "required": ["action", "bound"],
+      "properties": {
+        "action": { "const": "resize" },
+        "bound": { "enum": ["at_most", "at_least"] },
+        "size": { "type": "number", "description": "The size that works, where it is known." },
+        "measure": { "type": "string" }
+      }
+    },
+    "RemedyAction": {
+      "type": "object",
+      "required": ["action"],
+      "properties": {
+        "action": { "enum": ["retry", "restart_addin", "update_addin", "trust_build", "update_host", "open_standalone"] }
+      }
+    }
+  }
+}

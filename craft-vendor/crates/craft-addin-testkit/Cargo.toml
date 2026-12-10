@@ -10,6 +10,7 @@ publish.workspace = true
 craft-channel.workspace = true
 craft-addin.workspace = true
 craft-addin-host = { workspace = true, features = ["testkit"] }
+craft-host-sim.workspace = true
 craft-stdout.workspace = true
 craft-transport.workspace = true
 getrandom = "0.3"

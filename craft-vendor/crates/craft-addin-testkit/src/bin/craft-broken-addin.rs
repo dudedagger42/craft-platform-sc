@@ -1,6 +1,6 @@
 //! Deliberately broken add-ins for the conformance tests. The first argument picks the fault:
 //! `stdout-noise` prints text before speaking the channel, `defect-on-params` answers odd
-//! parameters with a Defect, `exit-on-command` exits mid-request, `env-check` reports the environment the host gave it, `print-mid-command` prints to stdout and stderr while serving (survivable through the SDK), `big-first-message`, `early-buffer`, `early-request` and `silent` misbehave, `die-at-start` exits at once before the handshake and then wait, `busy` blocks every command
+//! parameters with a Defect, `exit-on-command` exits mid-request, `env-check` reports the environment the host gave it, `print-mid-command` prints to stdout and stderr while serving (survivable through the SDK), `big-first-message`, `early-buffer`, `early-request` and `silent` misbehave, `ignore-bootstrap` sleeps without ever reading its bootstrap, `die-at-start` exits at once before the handshake and then wait, `busy` blocks every command
 //! for `CRAFT_BUSY_MS` milliseconds (a well-behaved but slow add-in).
 
 use std::time::Duration;
@@ -59,6 +59,11 @@ impl Addin for Broken {
 
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
+    if mode == "ignore-bootstrap" {
+        // Reads nothing, connects to nothing, never exits: what a bad-bootstrap check must not pass.
+        std::thread::sleep(Duration::from_secs(30));
+        return;
+    }
     // Peers that misbehave before authenticating: write raw bytes, then wait to be killed.
     let raw: Option<Vec<u8>> = match mode.as_str() {
         "big-first-message" => Some(vec![1, 0, 0, 0x10, 0]),

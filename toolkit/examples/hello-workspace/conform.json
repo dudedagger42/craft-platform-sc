@@ -1,0 +1,78 @@
+{
+  "name": "hello-workspace scenario",
+  "steps": [
+    {
+      "name": "the panel is listed",
+      "call": "ui.modules",
+      "expect": {
+        "ok": {
+          "modules": {
+            "$each": {
+              "id": "$string"
+            },
+            "$min": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "greet without a name is a refusal",
+      "call": "addin-commands.run",
+      "params": {
+        "name": "greet"
+      },
+      "expect": {
+        "error": {
+          "class": "refusal",
+          "code": "hello.no_name"
+        }
+      }
+    },
+    {
+      "name": "greet Ada, and the panel is redrawn",
+      "call": "addin-commands.run",
+      "params": {
+        "name": "greet",
+        "params": {
+          "name": "Ada"
+        }
+      },
+      "expect": {
+        "ok": {
+          "text": "Hello, Ada!",
+          "count": 1
+        }
+      },
+      "expect_notify": {
+        "method": "ui.snapshot",
+        "within_ms": 1000
+      }
+    },
+    {
+      "name": "the workspace has one ribbon button",
+      "call": "workspace.list",
+      "expect": {
+        "ok": {
+          "workspaces": [
+            {
+              "id": "hello",
+              "ribbon": [
+                {
+                  "groups": [
+                    {
+                      "commands": [
+                        {
+                          "command": "greet"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

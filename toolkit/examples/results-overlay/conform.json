@@ -1,0 +1,208 @@
+{
+  "name": "results-overlay scenario",
+  "steps": [
+    {
+      "name": "no body yet: a refusal",
+      "call": "addin-commands.run",
+      "params": {
+        "name": "height-field"
+      },
+      "expect": {
+        "error": {
+          "class": "refusal",
+          "code": "results.no_body"
+        }
+      }
+    },
+    {
+      "name": "the host sends a body",
+      "notify": "design.bodies",
+      "params": {
+        "bodies": [
+          {
+            "name": "Box",
+            "revision": 1,
+            "positions": [
+              0,
+              0,
+              0,
+              10,
+              0,
+              0,
+              10,
+              10,
+              0,
+              0,
+              10,
+              0,
+              0,
+              0,
+              10,
+              10,
+              0,
+              10,
+              10,
+              10,
+              10,
+              0,
+              10,
+              10
+            ],
+            "normals": [
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ],
+            "triangles": [
+              0,
+              2,
+              1,
+              0,
+              3,
+              2,
+              4,
+              5,
+              6,
+              4,
+              6,
+              7,
+              0,
+              1,
+              5,
+              0,
+              5,
+              4,
+              2,
+              3,
+              7,
+              2,
+              7,
+              6,
+              1,
+              2,
+              6,
+              1,
+              6,
+              5,
+              3,
+              0,
+              4,
+              3,
+              4,
+              7
+            ],
+            "tri_face": [
+              0,
+              0,
+              1,
+              1,
+              2,
+              2,
+              3,
+              3,
+              4,
+              4,
+              5,
+              5
+            ],
+            "faces": [
+              {
+                "name": "bottom"
+              },
+              {
+                "name": "top"
+              },
+              {
+                "name": "front"
+              },
+              {
+                "name": "back"
+              },
+              {
+                "name": "right"
+              },
+              {
+                "name": "left"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "height-field answers with the range",
+      "call": "addin-commands.run",
+      "params": {
+        "name": "height-field"
+      },
+      "expect": {
+        "ok": {
+          "body": "Box",
+          "revision": 1,
+          "low": 0.0,
+          "high": 10.0,
+          "positions": 8
+        }
+      },
+      "expect_notify": [
+        {
+          "method": "values.show",
+          "shape": {
+            "body": "Box",
+            "revision": 1,
+            "unit": "mm",
+            "high": 10.0,
+            "values": {
+              "$each": "$number",
+              "$min": 8
+            }
+          }
+        },
+        {
+          "method": "overlay.show",
+          "shape": {
+            "body": "Box",
+            "color_by": "height",
+            "legend": "own"
+          }
+        }
+      ]
+    },
+    {
+      "name": "clear removes both",
+      "call": "addin-commands.run",
+      "params": {
+        "name": "clear"
+      },
+      "expect_notify": [
+        {
+          "method": "values.clear"
+        },
+        {
+          "method": "overlay.clear"
+        }
+      ]
+    }
+  ]
+}

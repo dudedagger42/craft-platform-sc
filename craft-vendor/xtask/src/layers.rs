@@ -20,9 +20,24 @@ const RULES: &[(&str, &[&str])] = &[
     ),
     (
         "craft-addin-testkit",
-        &["craft-channel", "craft-addin", "craft-addin-host", "craft-stdout", "craft-transport", "getrandom", "serde", "serde_json", "thiserror"],
+        &[
+            "craft-channel",
+            "craft-addin",
+            "craft-addin-host",
+            "craft-host-sim",
+            "craft-stdout",
+            "craft-transport",
+            "getrandom",
+            "serde",
+            "serde_json",
+            "thiserror",
+        ],
     ),
-    ("xtask", &["serde_json", "craft-addin-host", "craft-verify"]),
+    ("craft-schema", &["serde_json"]),
+    ("craft-host-sim", &["craft-channel", "craft-addin-host", "craft-schema", "craft-transport", "getrandom", "serde", "serde_json"]),
+    ("hello-workspace", &["craft-addin", "serde", "craft-host-sim", "serde_json"]),
+    ("results-overlay", &["craft-addin", "serde", "craft-host-sim", "serde_json"]),
+    ("xtask", &["serde_json", "craft-addin-host", "craft-verify", "craft-schema"]),
 ];
 
 pub fn run(root: &Path) -> Result<(), String> {

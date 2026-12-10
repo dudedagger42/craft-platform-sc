@@ -66,23 +66,10 @@ fn is(f: &Failure, code: core::Code) -> bool {
     f.code().as_str() == code.as_str()
 }
 
-/// Hostile parameter sets every declared command must survive without a Defect.
+/// Hostile parameter sets every declared command must survive without a Defect (shared with
+/// `craft-conform`, which runs them against an add-in folder).
 pub fn hostile_params() -> Vec<Value> {
-    let mut deep = json!(0);
-    for _ in 0..100 {
-        deep = json!([deep]);
-    }
-    vec![
-        json!(null),
-        json!([]),
-        json!("x"),
-        json!(1e308),
-        json!(-1),
-        json!({"": {}}),
-        json!({"text": {"nested": [1, 2]}}),
-        deep,
-        json!("\u{0}\u{ffff}"),
-    ]
+    craft_host_sim::conform::hostile_params()
 }
 
 /// Runs the conformance checks against the add-in `spec` starts.

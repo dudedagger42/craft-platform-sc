@@ -1,0 +1,21 @@
+{
+  "id": "results",
+  "name": "Results overlay",
+  "version": "0.1.0",
+  "description": "Craft add-in example: a scalar field on a body as colours and an overlay with a legend (DRAFT protocol, major 0).",
+  "platforms": [
+    {"os": "windows", "arch": "x86_64", "executable": "bin/results-overlay.exe"},
+    {"os": "linux", "arch": "x86_64", "executable": "bin/results-overlay"},
+    {"os": "macos", "arch": "aarch64", "executable": "bin/results-overlay"},
+    {"os": "macos", "arch": "x86_64", "executable": "bin/results-overlay"}
+  ],
+  "transports": ["local-1", "stdio-1"],
+  "requires": [
+    {"name": "core", "major": 1, "minor": 1},
+    {"name": "ui", "major": 0, "minor": 1},
+    {"name": "addin-commands", "major": 0, "minor": 1},
+    {"name": "design", "major": 0, "minor": 2},
+    {"name": "values", "major": 0, "minor": 1},
+    {"name": "overlay", "major": 0, "minor": 0}
+  ]
+}

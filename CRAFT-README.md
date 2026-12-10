@@ -9,6 +9,11 @@ ribbon, docked panels, viewport overlays and goals sweeps, talking to the app ov
 > a first prototype, not a stable API. Add-ins built now will need rebuilding, and the design is still
 > under review. Do not ship anything against it. Private trial: do not redistribute.
 
+**FieldCraft is included only as a reference add-in. It is extremely far from what it is intended to be, so judge the protocol and the toolkit, not FieldCraft's UI or features.**
+
+Where the protocol is heading (use cases, requirements, layers, the open questions for the app developers):
+[`docs/craft/PROTOCOL-DESIGN.md`](docs/craft/PROTOCOL-DESIGN.md).
+
 ## Layout
 
 | Path | What |
@@ -17,7 +22,8 @@ ribbon, docked panels, viewport overlays and goals sweeps, talking to the app ov
 | `craft-vendor/` | the Craft platform crates (channel, transport, verify, stdout, add-in SDK, host, testkit, xtask, capability schemas), copied from a private repo at a pinned rev: see `craft-vendor/VENDORED.md` |
 | `addins/fieldcraft/` | the FieldCraft add-in's source (its own Cargo workspace): see `addins/fieldcraft/VENDORED.md` |
 | `addins/demo/` | what the demo package adds: designs, the macOS README and launcher |
-| `toolkit/` | the add-in toolkit (SDK, mock host, conformance suite, examples, quickstart): coming |
+| `toolkit/` | the add-in toolkit: quickstart, protocol reference, schemas, two example add-ins; its own small workspace on the crates in `craft-vendor/crates/` (SDK `craft-addin`, mock host and conformance suite `craft-host-sim`, `craft-schema`) |
+| `docs/craft/PROTOCOL-DESIGN.md` | the protocol design (draft for the app developers): use cases, layers, open questions, versioning plan |
 | `tools/` | `revendor-craft.sh`, `revendor-fieldcraft.sh`, `package-craft-mac.sh` |
 | `.github/workflows/craft-mac.yml` | builds and packages the macOS demo on GitHub |
 
@@ -82,7 +88,39 @@ Airflow studies, streamlines and vectors in the viewport, and the Goals sweep (`
 
 ## Build your own add-in
 
-*(placeholder: the toolkit lands in `toolkit/`; start at `toolkit/QUICKSTART.md` once it is there.)*
+An add-in is a separate program SolidCraft starts; it computes, SolidCraft draws (a workspace, ribbon
+commands, docked panels, colours and overlays on bodies). The toolkit lets you write one in Rust, run it
+against a mock SolidCraft without this app, check it for protocol conformance, and package it. It is a
+**draft (protocol major 0)**: expect to rebuild.
+
+The toolkit is the `toolkit/` folder (its own Cargo workspace; run cargo from there). Start at
+`toolkit/QUICKSTART.md`. The SDK and the mock host are crates in `craft-vendor/crates/`.
+
+| What | Where |
+| --- | --- |
+| Quickstart: build, run, check, package, install, troubleshoot | `toolkit/QUICKSTART.md` |
+| Rust SDK (`craft_addin::App`, 20-line example in the crate docs) | `craft-vendor/crates/craft-addin` |
+| Mock host `craft-host-sim` (REPL, scripts, `package`) and the conformance suite `craft-conform` | `craft-vendor/crates/craft-host-sim` |
+| Protocol reference (transport, auth, framing, every capability) and the schemas | `toolkit/PROTOCOL.md`, `toolkit/schemas/` |
+| Two examples that pass `craft-conform`: `hello-workspace`, `results-overlay` | `toolkit/examples/` |
+
+In short:
+
+    cd toolkit
+    cargo build -p craft-host-sim
+    cargo build -p hello-workspace -p results-overlay
+    target/debug/craft-host-sim package examples/hello-workspace --exe target/debug/hello-workspace --out ~/addins/hello
+    target/debug/craft-conform ~/addins/hello
+
+(`.exe` on Windows; package under your own profile, not inside this repository: SolidCraft refuses add-in
+folders other accounts can write to.) Then point `SOLIDCRAFT_ADDINS` at the folder that holds your add-in
+folder and turn on **Preferences > Add-ins > Developer add-ins** (add-ins you build are unsigned).
+
+The toolkit also ships as `craft-toolkit-0.1-draft.zip` on the release `craft-demo-5-0.60.0`: a standalone source
+workspace for people who do not need the app. The simulator offers the capability versions of the vendored
+schemas, which is what this app offers; the app's host and the simulator share the same crates. No licence is
+set for the toolkit yet (private draft, do not redistribute). Section 6 of the quickstart (running your
+add-in in the app) needs the demo build of this branch.
 
 ## Updating the vendored crates
 

@@ -9,11 +9,13 @@
 //!   folder's `addin.json`; run it last when packaging, before signing.
 //! - `sign-files <addin-dir> <secret-key-file>`: writes `addin.json.sig`, an ed25519 signature over
 //!   the files list (the key file holds 64 hex characters).
+//! - `toolkit [--check]`: writes (or checks) `toolkit/schemas/` and the generated `toolkit/PROTOCOL.md`.
 //! - `ci`: fmt, clippy, tests, the checks above, and the wasm32 build.
 
-mod dialect;
+use craft_schema::dialect;
 mod diff;
 mod layers;
+mod protocol_doc;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -31,8 +33,9 @@ fn main() -> ExitCode {
         Some("fuzz") => fuzz(&root(), args.get(1).map(String::as_str)),
         Some("add-files") => add_files(args.get(1).map(String::as_str)),
         Some("sign-files") => sign_files(args.get(1).map(String::as_str), args.get(2).map(String::as_str)),
+        Some("toolkit") => protocol_doc::run(&root(), args.get(1).is_some_and(|a| a == "--check")),
         Some("ci") => ci(&root()),
-        _ => Err("usage: cargo xtask <layers | check-schemas | diff-schema [--strict] (<old> <new> | --base <rev>) | fuzz [seconds] | add-files <dir> | sign-files <dir> <key> | ci>".into()),
+        _ => Err("usage: cargo xtask <layers | check-schemas | diff-schema [--strict] (<old> <new> | --base <rev>) | fuzz [seconds] | add-files <dir> | sign-files <dir> <key> | toolkit [--check] | ci>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -259,6 +262,8 @@ fn ci(root: &Path) -> Result<()> {
     layers::run(root)?;
     println!("== check-schemas");
     check_schemas(root)?;
+    println!("== toolkit --check");
+    protocol_doc::run(root, true)?;
     if git(root, &["rev-parse", "--verify", "--quiet", "origin/main"]).is_ok() {
         println!("== diff-schema --strict --base origin/main");
         report(diff_against(root, "origin/main", true)?, "every capability only grew")?;
@@ -273,6 +278,15 @@ mod tests {
     #[test]
     fn repository_schemas_and_fixtures_pass() {
         check_schemas(&root()).unwrap();
+    }
+
+    #[test]
+    fn toolkit_is_up_to_date() {
+        // A vendored copy of the crates has no toolkit/ next to it (it lives at the repository root there).
+        if !root().join("toolkit").is_dir() {
+            return;
+        }
+        protocol_doc::run(&root(), true).unwrap();
     }
 
     #[test]
