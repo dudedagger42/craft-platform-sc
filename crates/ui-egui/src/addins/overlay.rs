@@ -21,7 +21,7 @@ const AUTO_LENGTH: f64 = 0.04;
 /// No glyph is longer than this fraction of the body's diagonal.
 const MAX_LENGTH: f64 = 0.06;
 /// How wide overlay lines are drawn, in pixels.
-pub(crate) const WIDTH: f32 = 1.5;
+pub(crate) const WIDTH: f32 = 3.0;
 /// A value the field does not have draws in this grey.
 pub(crate) const NO_VALUE: [u8; 3] = [140, 140, 140];
 
