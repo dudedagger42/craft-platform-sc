@@ -148,7 +148,11 @@ mod tests {
 
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     #[test]
-    fn other_unix_is_a_no_op() {
-        assert!(die_with_parent(Some(1)).is_ok());
+    fn other_unix_watches_the_parent_and_reports_a_different_one() {
+        // The parent is alive for the whole test, so the watcher thread it starts never fires.
+        assert!(die_with_parent(Some(std::os::unix::process::parent_id())).is_ok());
+        assert!(die_with_parent(None).is_ok());
+        let err = die_with_parent(Some(u32::MAX)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotConnected);
     }
 }
