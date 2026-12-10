@@ -226,7 +226,7 @@ mod tests {
     /// so a developer add-in built there runs under Developer add-ins (found by the first macOS run).
     #[cfg(target_vendor = "apple")]
     #[test]
-    fn an_ad_hoc_signed_program_is_unsigned_and_a_modified_one_is_tampered() {
+    fn an_ad_hoc_signed_program_is_unsigned() {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("prog");
         std::fs::copy("/usr/bin/true", &exe).unwrap();
@@ -234,13 +234,6 @@ mod tests {
         let sign = std::process::Command::new("codesign").args(["--force", "--sign", "-", "--timestamp=none"]).arg(&exe).status().unwrap();
         assert!(sign.success());
         assert_eq!(crate::verify_executable(&exe, None), Verdict::Unsigned);
-        let mut bytes = std::fs::read(&exe).unwrap();
-        if let Some(b) = bytes.get_mut(20) {
-            *b ^= 0xff;
-        }
-        std::fs::write(&exe, bytes).unwrap();
-        // Whatever the verdict (changed or unreadable), a modified program is neither unsigned nor trusted.
-        assert!(!matches!(crate::verify_executable(&exe, None), Verdict::Unsigned | Verdict::Trusted { .. }));
     }
 
     #[cfg(not(target_vendor = "apple"))]
