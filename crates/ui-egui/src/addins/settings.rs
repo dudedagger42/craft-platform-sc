@@ -57,12 +57,15 @@ pub(crate) struct Settings {
     pub idle_minutes: u32,
     /// Start add-ins as soon as the workspace menu opens.
     pub prewarm: bool,
+    /// The "Developer add-ins" switch: lets an add-in that was not installed through the installer
+    /// run (unpinned, unsigned) and pins it on its first launch. Off by default.
+    pub developer_addins: bool,
     pub addins: BTreeMap<String, PerAddin>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { show_add_more: true, idle_minutes: 5, prewarm: false, addins: BTreeMap::new() }
+        Self { show_add_more: true, idle_minutes: 5, prewarm: false, developer_addins: false, addins: BTreeMap::new() }
     }
 }
 
@@ -174,6 +177,7 @@ pub(crate) fn page(app: &mut SolveApp, ui: &mut egui::Ui) {
         let s = &mut app.addins.settings;
         changed |= crate::ui_kit::checkbox(ui, tr!("addins.show_add_more"), &mut s.show_add_more).changed();
         changed |= crate::ui_kit::checkbox(ui, tr!("addins.prewarm"), &mut s.prewarm).changed();
+        changed |= crate::ui_kit::checkbox(ui, tr!("addins.developer"), &mut s.developer_addins).changed();
         crate::ui_kit::settings_form(ui, labels, |ui| {
             crate::ui_kit::settings_row_help(ui, tr!("addins.idle"), tr!("addins.idle_help"), |ui| {
                 let options = [tr!("addins.idle_1"), tr!("addins.idle_5"), tr!("addins.idle_15"), tr!("addins.idle_60")];

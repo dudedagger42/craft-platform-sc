@@ -1247,6 +1247,8 @@
   "addins.policy.at_startup": "Start with SolidCraft",
   "addins.policy.keep_running": "Keep running while SolidCraft is open",
   "addins.policy.when_open": "When its workspace is open",
+  "addins.developer": "Developer add-ins (run add-ins that were not installed through the installer)",
+  "addins.not_responding": "{name} is not responding ({reason}). Wait, or restart it.",
   "addins.prewarm": "Start add-ins when the workspace menu opens (faster first open)",
   "addins.ready": "{name} is ready",
   "addins.rescanned": "Looked again: {count} add-in folders found.",

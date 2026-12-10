@@ -16,7 +16,7 @@ pub(crate) mod sweep;
 pub(crate) mod workspace;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -30,7 +30,9 @@ use craft_addin_host::craft_channel::message::{Class, Failure};
 use craft_addin_host::craft_channel::overlay as overlay_wire;
 use craft_addin_host::craft_channel::ui::{self as wire, ModuleDecl, Snapshot};
 use craft_addin_host::craft_channel::workspace::{self as ws_wire, Workspace};
-use craft_addin_host::{AddinProcess, Discovered, HostInfo, Incoming, LaunchSpec, Pending, Status, Supervisor, discover};
+use craft_addin_host::{
+    AddinProcess, Discovered, Health, HostInfo, Incoming, LaunchSpec, Pending, PinStore, Status, Supervisor, TrustPolicy, Watchdog, discover,
+};
 use serde_json::{Value, json};
 
 use crate::SolveApp;
@@ -49,6 +51,8 @@ pub(crate) struct State {
     found: Vec<Discovered>,
     settings: Settings,
     settings_path: Option<PathBuf>,
+    /// What the host installed and trusts, by add-in id (`addin-pins.json` beside the settings).
+    pins: Arc<Mutex<PinStore>>,
     running: BTreeMap<String, Running>,
     starting: BTreeMap<String, Starting>,
     pub(crate) active: Option<workspace::Active>,
@@ -208,6 +212,8 @@ struct Running {
     inflight: Vec<(Req, Pending)>,
     seq: u64,
     stopped: Option<String>,
+    /// The watchdog says the add-in does not answer: offer Wait (nothing) or Restart.
+    unresponsive: Option<String>,
     sent: Sent,
     progress: Option<String>,
     /// Requests of a goals run in flight, by id.
@@ -330,7 +336,19 @@ impl Host for DockHost {
     fn apply_effects(&mut self, _effects: &[(ModuleId, Effect)]) {}
 }
 
-fn host_info() -> HostInfo {
+/// The launch check of this host: pins are the installer's record, the Developer add-ins switch
+/// lets an unpinned, unsigned add-in run and pins it on first use.
+fn trust_of(state: &State) -> TrustPolicy {
+    let mut trust = TrustPolicy::enforcing(state.pins.clone(), state.roots.first().cloned());
+    trust.developer_addins = state.settings.developer_addins;
+    trust
+}
+
+fn pins_path(settings: Option<&Path>) -> Option<PathBuf> {
+    settings.and_then(Path::parent).map(|d| d.join("addin-pins.json"))
+}
+
+fn host_info(trust: TrustPolicy) -> HostInfo {
     let offer = |name: &str, major, minor| CapabilityVersion { name: name.into(), major, minor };
     HostInfo {
         product: Product { id: "solidcraft".into(), name: "SolidCraft".into(), version: env!("CARGO_PKG_VERSION").into() },
@@ -346,6 +364,9 @@ fn host_info() -> HostInfo {
             offer(ws_wire::NAME, ws_wire::MAJOR, ws_wire::MINOR),
         ],
         limits: Limits::default(),
+        watchdog: Watchdog::default(),
+        trust,
+        observe_endpoint: None,
     }
 }
 
@@ -358,11 +379,12 @@ fn roots() -> Vec<PathBuf> {
 
 fn rescan(state: &mut State) {
     state.roots = roots();
-    state.found = discover(&state.roots, &HostInfo::platform_here(), &host_info().offers);
+    state.found = discover(&state.roots, &HostInfo::platform_here(), &host_info(TrustPolicy::off()).offers);
     state.logos = read_logos(&state.found);
     if !state.scanned {
         state.settings_path = settings::path(&state.roots);
         state.settings = settings::load(state.settings_path.as_deref());
+        state.pins = Arc::new(Mutex::new(pins_path(state.settings_path.as_deref()).and_then(|p| PinStore::load(&p).ok()).unwrap_or_default()));
     }
     state.scanned = true;
 }
@@ -505,8 +527,9 @@ fn launch(app: &mut SolveApp, id: &str) {
     let (tx, rx) = mpsc::channel();
     let thread_spec = spec.clone();
     let wake = app.addins.ctx.clone();
+    let info = host_info(trust_of(&app.addins));
     let started = std::thread::Builder::new().name(format!("craft-addin-start-{id}")).spawn(move || {
-        let _ = tx.send(start_process(&thread_spec, wake.clone()));
+        let _ = tx.send(start_process(&thread_spec, &info, wake.clone()));
         if let Some(ctx) = wake {
             ctx.request_repaint();
         }
@@ -520,8 +543,8 @@ fn launch(app: &mut SolveApp, id: &str) {
 }
 
 /// Starts the program and reads its declarations. Every message it sends later wakes the window.
-fn start_process(spec: &LaunchSpec, wake: Option<egui::Context>) -> Result<Started, Failure> {
-    let process = AddinProcess::launch(spec, &host_info(), START_TIMEOUT)?;
+fn start_process(spec: &LaunchSpec, info: &HostInfo, wake: Option<egui::Context>) -> Result<Started, Failure> {
+    let process = AddinProcess::launch(spec, info, START_TIMEOUT)?;
     if let Some(ctx) = wake {
         process.conn.set_waker(Arc::new(move || ctx.request_repaint()));
     }
@@ -578,7 +601,18 @@ fn set_notes(app: &SolveApp, id: &str, note: Option<String>, restart: bool) {
 }
 
 fn adopt(app: &mut SolveApp, id: &str, starting: Starting, started: Started) {
-    let mut sup = Supervisor::new(starting.spec, host_info());
+    // A developer add-in is pinned on its first launch, so the next one is checked against it.
+    if let Some(v) = started.process.verified.as_ref().filter(|v| v.first_use) {
+        if let Ok(mut pins) = app.addins.pins.lock() {
+            pins.set(id, v.pin.clone());
+            if let Some(path) = pins_path(app.addins.settings_path.as_deref())
+                && let Err(e) = pins.save(&path)
+            {
+                log::warn!("add-ins: pins not saved to {}: {e}", path.display());
+            }
+        }
+    }
+    let mut sup = Supervisor::new(starting.spec, host_info(trust_of(&app.addins)));
     sup.timeout = START_TIMEOUT;
     sup.adopt(started.process);
     let epoch = sup.generation;
@@ -612,6 +646,7 @@ fn adopt(app: &mut SolveApp, id: &str, starting: Starting, started: Started) {
         inflight: Vec::new(),
         seq: 0,
         stopped: None,
+        unresponsive: None,
         sent: Sent::default(),
         progress: None,
         goal_pending: BTreeMap::new(),
@@ -1173,6 +1208,7 @@ pub(crate) fn tick(app: &mut SolveApp) {
     let mut messages = Vec::new();
     let mut field: Option<Option<Field>> = None;
     let mut overlay_changes: Vec<(String, String, Value)> = Vec::new();
+    let mut recovered: Vec<String> = Vec::new();
     for (id, running) in app.addins.running.iter_mut() {
         if running.stopped.is_none() {
             sync_design(&app.session, running);
@@ -1222,6 +1258,15 @@ pub(crate) fn tick(app: &mut SolveApp) {
                     log::info!("{}: {}", running.name, params.get("message").and_then(Value::as_str).unwrap_or_default());
                 }
                 Incoming::Notify { .. } => {}
+                Incoming::Health(Health::NotResponding(reason)) => {
+                    running.unresponsive = Some(tr!("addins.not_responding", name = &running.name, reason = &format!("{reason:?}")));
+                }
+                Incoming::Health(Health::Responsive) => {
+                    if running.unresponsive.take().is_some() {
+                        recovered.push(id.clone());
+                    }
+                }
+                Incoming::Refused { method } => log::warn!("{}: asked for {method}, which it was not granted", running.name),
                 Incoming::Closed { reason } => {
                     let text = reason.unwrap_or_else(|| "it exited".into());
                     running.stopped = Some(tr!("addins.stopped_because", name = &running.name, reason = &text));
@@ -1272,6 +1317,9 @@ pub(crate) fn tick(app: &mut SolveApp) {
             running.progress = None;
         }
     }
+    for id in recovered {
+        set_notes(app, &id, None, false);
+    }
     if let Some(field) = field {
         app.addins.field = field;
     }
@@ -1303,7 +1351,7 @@ fn feed_panels(app: &mut SolveApp) {
     let Some(active) = app.addins.active.as_ref() else { return };
     let addin = active.addin.clone();
     let modules: Vec<String> = active.decl.panels.iter().map(|p| p.module.clone()).collect();
-    let stopped = app.addins.running.get(&addin).and_then(|r| r.stopped.clone());
+    let stopped = app.addins.running.get(&addin).and_then(|r| r.stopped.clone().or_else(|| r.unresponsive.clone()));
     let registered = app.addins.running.get(&addin).is_some_and(|r| r.stopped.is_none());
     for module in modules {
         let previous = app.addins.bridge.0.try_borrow().ok().and_then(|b| b.views.get(&module).and_then(|v| v.described.clone()));
@@ -1571,7 +1619,7 @@ mod tests {
         let field = root.join("field");
         std::fs::create_dir_all(&field).unwrap();
         image::RgbaImage::from_pixel(64, 64, image::Rgba([40, 120, 220, 255])).save(field.join("icon.png")).unwrap();
-        let available = |dir: &std::path::Path| Status::Available(LaunchSpec { executable: dir.join("bin/x.exe"), args: vec![], cwd: None });
+        let available = |dir: &std::path::Path| Status::Available(LaunchSpec { executable: dir.join("bin/x.exe"), args: vec![], cwd: None, transports: vec![], scope: None, trust: None });
         let blocked = core::Code::PlatformUnsupported.failure("Blocked is not available here: no ARM build yet.");
         h.app.addins.found = vec![
             Discovered {
@@ -1811,7 +1859,7 @@ mod tests {
     /// The host negotiates `overlay@0` as a capability it serves, beside design and values.
     #[test]
     fn the_host_offers_overlay() {
-        let info = host_info();
+        let info = host_info(TrustPolicy::off());
         assert!(info.offers.iter().any(|o| o.name == overlay_wire::OVERLAY && o.major == overlay_wire::MAJOR));
     }
 
