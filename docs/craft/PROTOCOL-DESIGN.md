@@ -96,6 +96,7 @@ study or job made in the host opens there ("Open in FieldCraft") and comes back.
 | F10 | Long work: progress, cancel, keeps running when the workspace is left, result kept. | U1, U2 |
 | F11 | Lifecycle: start on first use, stop when idle, restart after a crash without losing the study. | U1, U2 |
 | F12 | Either end can be the host of a session (roles, not program names), so a later "SolidCraft inside CamCraft" is a new profile, not a new protocol. | D5 |
+| F13 | The host tells each add-in its look: locale, theme tokens (colours, spacing, type), units and text scale, pushed at hello and again on every change (`look@0`). Add-in-side text, any full-UI surface and any file the add-in exports for display follow it. | N9 |
 
 ### 1.3 Non-functional requirements
 
@@ -109,6 +110,7 @@ study or job made in the host opens there ("Open in FieldCraft") and comes back.
 | N6 | **Developer experience.** An add-in author needs the schemas, one SDK crate, a simulator and a conformance command, and nothing from SolidCraft's source tree. Any language can implement it from the schema files. A maintainer's steady-state work is: review a thin crate, bump an SDK pin, cut releases. | `toolkit/QUICKSTART.md` stays under an hour |
 | N7 | **Debuggable.** Every message is loggable as text; a session can be recorded and replayed against either end. | the reason control messages are JSON |
 | N8 | **Does not depend on agents.** Nothing in the protocol exists only for agents, and nothing needs an agent to work (section 3, Q1). | - |
+| N9 | **UI consistency.** The UI must stay consistent across all Craft apps, with SolidCraft as the reference: when SolidCraft's language, theme, units or UI conventions change, the change propagates to every add-in and app. Per layer: described-UI add-ins get it for free (the host draws); add-in-side text and full-UI surfaces follow `look@0`; full-UI apps use the shared ui-kit and theme tokens, and take strings from the shared locale keys where they overlap. | a SolidCraft language, theme or units change needs no add-in release for described UI, and only a rebuild against the new kit for full UI |
 
 ---
 
@@ -329,6 +331,17 @@ from add-ins **outside a declared surface**.
 The depth per app, as a working assumption: FieldCraft described only. CamCraft described plus
 rendering tier R2/R3 below (toolpaths and stock in the shared viewport), no surface at first.
 PCBCraft: exchange depth first (opening and handing off files), then S1 for an in-host board view.
+
+**UI consistency (N9), per layer.** SolidCraft is the reference; nothing here lets an add-in keep
+its own copy of a convention.
+
+| Layer | How it stays consistent |
+|---|---|
+| Described UI | Free: the host draws every node with its own widgets, theme, locale and units. A change in SolidCraft reaches the add-in's panels with no add-in release. |
+| Add-in-side text and values | The add-in produces strings and numbers the host does not draw (messages in results, exported labels, logs shown to the user). `look@0` (host to add-in): locale, theme tokens (named colours, spacing, type scale), unit system and display precision, text scale. Pushed at hello and again as `look.changed`; additive minors only, unknown tokens ignored. The add-in formats values in the host's units and chooses text in the host's language. |
+| Full UI (`surface@0`) | The surface draws with the tokens from `look@0`, never hard-coded colours or sizes; the host's conformance check flags a surface that ignores a token change. A full-UI app (CamCraft, PCBCraft) builds on the shared ui-kit crate and the same theme tokens SolidCraft uses, so the controls, spacing and icon set are the same code, not a copy. |
+| Strings | One set of locale keys, owned by the reference app, for every phrase that overlaps (units, common verbs, errors, ribbon vocabulary). An add-in ships keys only for its own domain terms; the host's catalogue wins on overlap. |
+| Units | Quantities cross the wire in SI or the schema's stated unit, never pre-formatted; the receiving end formats using the `look@0` unit system. |
 
 ### 2.8 L7 Rendering
 
@@ -648,6 +661,7 @@ In build order. "File" is where it lives in the Craft platform crates unless mar
 | C7 | `design`: explicit documents, change notices instead of re-send on difference, parameters moved in from `goals`, persistent face names as the only reference form. | 2.9, 2.10. | `design.rs`, SC `sync_design` |
 | C8 | Shared types file bundled into each capability; remove the hand copy of `Body` in `goals`. | 2.5. | `capabilities/types/`, `xtask` |
 | C9 | Project rule wording: "no pixels outside a declared surface". | 2.7. | project plan |
+| C10 | Project rule wording: "UI consistent across all Craft apps, SolidCraft as the reference"; conformance check that a full-UI surface honours `look@0` tokens, and that add-in strings use the shared locale keys where they overlap. | N9, 2.7. | project plan, `conform.rs` |
 
 ### Add
 
@@ -665,9 +679,10 @@ In build order. "File" is where it lives in the Craft platform crates unless mar
 | A10 | `surface@0` S1 draw list, then S2 CPU frames. | PCBCraft in-host view | A7 experience first |
 | A11 | Semantics page and conformance scenarios per capability. | any major 1 | - |
 | A12 | Transport bindings `worker-1` / `inproc-1`; shared-memory buffers; S3 GPU texture. | web / mobile; 4K surfaces | later |
+| A13 | `look@0`: locale, theme tokens, units, text scale, pushed at hello and on change; SDK helpers to format values and look up shared locale keys; the shared ui-kit and theme tokens made usable by full-UI apps. | N9; any add-in that produces its own text; CamCraft and PCBCraft full UI | C5 (hello), the ui-kit extraction on the SolidCraft side |
 
 Suggested order: C1-C5 (the command layer and two-way requests; this is the spine) -> A1, A5 ->
-C6-C8 -> A2-A4, A6 -> A11 for the first freeze -> A7, A8 -> A9 -> A10 -> A12.
+C6-C8 -> A2-A4, A6 -> A13 (small; needed before any add-in ships its own text) -> A11 for the first freeze -> A7, A8 -> A9 -> A10 -> A12.
 
 ---
 
@@ -703,6 +718,7 @@ No dates: each step is gated by the rule above, not by a calendar. "Wave" is the
 | 1 | `storage@1` **on-disk envelope** (the section header in the design file), then the `storage@1` messages | Files outlive programs: the envelope is the least reversible thing in this document. Freeze it early and tiny (address, schema name, version, revision, encoding); the messages can follow. | not built |
 | 2 | `design@1` | After buffers, documents, change notices and persistent names; CAM's need for exact geometry is an additive variant later. | `design@0.2` |
 | 2 | `workspace@1` | Stable since demo 2; needs the CAM fixture as second consumer (the `cam-demo` add-in is a start). | `workspace@0.1` |
+| 2 | `look@1` | Small and additive, and every add-in with its own text depends on it; freeze the envelope (locale, units, token map) early, let the token names keep growing as additive minors. Needs the SolidCraft maintainers' agreement on the token set, since SolidCraft is the reference. | not built |
 | 3 | `values@1`, `overlay@1` | After toolpaths have gone through `overlay` once (second consumer) and arrays are buffers. | `values@0.1`, `overlay@0.0` |
 | 3 | `files@1`, `jobs@1` | After one post-processor export and one CI run exist. | not built |
 | 4 | `ui@1` | Last of the basics on purpose: it follows the UI maintainers' `ui-intent` work, which is days old (a known risk). Freeze the wire profile only when their intent contract is stable. | `ui@0.1` |
@@ -713,6 +729,8 @@ No dates: each step is gated by the rule above, not by a calendar. "Wave" is the
   analysis type or CAM "optimise" uses it. May stay FieldCraft-namespaced.
 - `scene@0`, add-in overlay shader kinds: until one FieldCraft and one CAM visual exist.
 - `surface@0` (all steps), shared-memory buffers, `worker-1`, `inproc-1`, `attach-1`.
+- The theme token vocabulary inside `look`: names and meanings stay draft until the shared ui-kit
+  exists; a SolidCraft theme change must never need a `look` major.
 - `exchange`, `formats` (PCB and CAM specifics): until those apps' owners engage.
 - The reverse direction (Q5): no profile exists.
 
